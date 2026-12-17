@@ -50,6 +50,7 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
     process.env.JIRA_TEST_URL ?? "http://mock-jira:8080/qiguang-aiot",
     "jira-admin@example.com",
     "mock-cloud-token",
+    "2025-06-01",
   )
   await syncJira(page)
   await page.getByRole("button", { name: "关闭", exact: true }).click()
@@ -86,11 +87,18 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
   await page.getByRole("button", { name: /确认所选候选/ }).click()
   await expect(page.getByRole("status")).toContainText("已补充")
   await page.goto("/")
-  await expect(page).toHaveURL(/\/assistant\?mode=admin&session=/)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await expect(page).toHaveURL("/onboarding")
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
   await expect(page.getByRole("alert")).toContainText("模型")
   await configureModel(page, modelUrl)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
+  await expect(
+    page.getByRole("button", { name: "跳过剩余，先进入工作台", exact: true }),
+  ).toBeEnabled()
   await page.goto("/admin/rules?tab=approval")
   await expect(
     page.getByRole("link", { name: "审批规则", exact: true }),
@@ -138,7 +146,7 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(
     page.getByRole("heading", { name: "待你确认：初始画像草稿" }),
@@ -261,7 +269,9 @@ test("M2: roster, Jira and PLM, identities, model, employee evidence", async ({
   )
   const notes = editor.getByRole("textbox", { name: /^补充说明/ })
   await expect(notes).toHaveValue("本人验证过分页边界")
-  await expect(editor.getByRole("textbox", { name: "异议原因" })).toBeVisible()
+  await expect(
+    editor.getByRole("textbox", { name: "审批前反馈原因" }),
+  ).toBeVisible()
   const selected = editor.getByRole("list", { name: "已选证据" })
   await expect(selected.getByRole("listitem")).toHaveCount(
     proposal.evidence!.length,

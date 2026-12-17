@@ -3,30 +3,8 @@
     "pageTitle": "Reviews - OrgPace",
     "heading": "Pending Reviews",
     "filterNavAria": "Review categories",
-    "filters": {
-      "all": "All",
-      "profile": "Profile Changes",
-      "workload": "Workload & Extensions",
-      "demand": "Collaboration Demands",
-      "borrow": "Borrow Confirmations"
-    },
+    "appealsAdminOnly": "Appeal review is limited to organization admins. Your role cannot view or handle appeals.",
     "emptyAll": "No pending reviews",
-    "borrowBadge": "Borrow confirmation",
-    "borrowMine": "Awaiting your confirmation",
-    "borrowSelect": "Awaiting candidate selection",
-    "handleAction": "Review",
-    "demand": {
-      "paginationAria": "Collaboration demands pagination",
-      "prevPage": "Previous",
-      "nextPage": "Next",
-      "pageSummary": "Page {{page}} · {{count}} total",
-      "legacyRepliedBadge": "Legacy reply pending schedule",
-      "badge": "Collaboration demand",
-      "viewDetails": "View details",
-      "assistantPrompt": "Please simulate and help me respond to department demand {{id}} ({{capability}}, {{start}} to {{end}}).",
-      "draftWithAssistant": "Draft with Assistant",
-      "empty": "No pending demands"
-    },
     "profile": {
       "countStatus": "{{count}} pending review(s)",
       "badge": "Profile change",
@@ -50,7 +28,6 @@
     "submittedDesc": "The employee has been notified of the review outcome.",
     "backToReviews": "Back to Pending Reviews",
     "staleError": "This request has been updated. Please refresh to view the latest content.",
-    "unavailableError": "This request has already been handled or withdrawn, or you do not have permission to review it.",
     "heading": "Profile Review",
     "itemsAria": "Pending change items",
     "itemsHeading": "Pending change items",
@@ -63,13 +40,12 @@
     "labelExplanation": "Drafting note",
     "labelUncertainty": "Open question",
     "labelOwnerStatement": "Employee note",
-    "labelObjection": "Employee objection",
+    "labelObjection": "Pre-approval employee feedback",
     "fieldColon": "{{label}}: ",
     "panelAria": "Review decision panel",
     "panelTitle": "Review Decisions",
     "selectedCount": "{{selected}}/{{total}} selected",
     "deptEmpty": "No department",
-    "actingFor": "Acting for {{name}}",
     "assignmentReason": "Delegation reason: {{reason}}",
     "ownerUnreviewed": "Not confirmed by employee",
     "itemLegend": "Review decision for {{name}}",
@@ -85,5 +61,127 @@
     "confirmOverallComment": "Overall comment: {{comment}}",
     "submitting": "Submitting...",
     "confirmSubmit": "Confirm & submit"
+  },
+  "gate": {
+    "confirmLabel": "I have reviewed the impact preview and confirm approval",
+    "revokeNote": "Within 24 hours of approval you can revoke it in Admin → Audit log and restore the previous version.",
+    "rejectToggle": "Reject (reason required)",
+    "rejectConfirm": "Confirm rejection",
+    "rejectPrivacy": "The reason is visible only to the requester or invited employee and is never written to a capability profile or evaluation.",
+    "rejectReasonLabel": "Rejection reason (required)",
+    "approveBtn": "Confirm approval",
+    "selfTitle": "You cannot approve your own request",
+    "selfBody": "Your own request or appeal must be handled by your reporting-line manager. You can only view it; approve and reject are locked.",
+    "forbiddenError": "You do not have permission to review this request",
+    "notFoundError": "This request does not exist or has been withdrawn",
+    "actingBanner": "Reporting-line delegation · acting for {{name}} (actingFor)",
+    "actingSource": "From read-only GET /me/review-delegations. The decision is recorded in the audit log.",
+    "lockOverCap": "Approval would push load above 100%, which is the no-go zone, so it cannot be approved.",
+    "lockGoalOwner": "An affected project is missing its goal owner's approval, so it cannot be approved.",
+    "lockHardCap": "Approval would push load above the organization's configured load cap, so it cannot be approved.",
+    "lockRestricted": "This request involves load or project impact you cannot view, so it cannot be approved here.",
+    "rejectPrivacyProfile": "The reason is sent to the employee. Managers with jurisdiction and reviewers can also see it. It is never written to a capability profile or evaluation.",
+    "impactHeading": "Load and affected-project impact",
+    "chainHeading": "Approval chain",
+    "singleSign": "A single signature does not take effect; every signer must approve.",
+    "diffHeading": "Version changes and employee feedback",
+    "load": {
+      "change": "{{before}}% → {{after}}%",
+      "marker": "70% regular quota",
+      "regular": "Within regular quota",
+      "elastic": "Sprint quota (71–100%)",
+      "over": ">100% no-go zone (cannot save)"
+    },
+    "revokeNoteRequest": "To revoke within 24 hours of approval, ask an organization admin to do it in Admin → Audit log.",
+    "requestedPercent": "Requested load {{percent}}%",
+    "revokeNoteNone": "While signatures are still pending, the proposer can withdraw. Once every signer has approved, it cannot be revoked in one click; to change it, start a new schedule change, which is recorded in the audit log."
+  },
+  "workbench": {
+    "cards": {
+      "all": {
+        "title": "All pending",
+        "tag": "{{count}} actionable",
+        "sub": "{{count}} low-risk items can be batched safely"
+      },
+      "self_consent": {
+        "title": "Awaiting employee",
+        "tag": "self_consent",
+        "sub": "Separate from manager approval"
+      },
+      "appeals": {
+        "title": "Appeal review",
+        "tag": "Own appeals locked",
+        "sub": "SelfApprovalForbidden"
+      },
+      "delegated": {
+        "title": "Delegated to you",
+        "tag": "actingFor",
+        "sub": "Automatic reporting-line delegation (no manual entry)"
+      }
+    },
+    "columns": {
+      "batch": "Batch",
+      "item": "Item and subject",
+      "impact": "Impact and risk",
+      "role": "Role and delegation",
+      "sla": "Waiting",
+      "action": "Action"
+    },
+    "risk": {
+      "safe": "Low risk · batch allowed",
+      "feedback": "Has pre-approval feedback · no batch",
+      "blocked": "Not eligible for batch",
+      "workload": "Workload change · no batch",
+      "elastic": "Rush quota · no batch",
+      "overCap": ">100% forbidden zone · no batch",
+      "unverified": "Platform load baseline missing · to be verified",
+      "collab": "Cross-department loan · no batch",
+      "critical": "Critical path lock · no batch",
+      "appeal": "Appeal review · no batch",
+      "ownAppeal": "SelfApprovalForbidden"
+    },
+    "riskSub": {
+      "safe": "No employee feedback · load unchanged",
+      "feedback": "Check the added evidence, then decide one by one",
+      "ownAppeal": "ownAppealNotice: you cannot review your own appeal",
+      "critical": "Displaced: {{projects}}"
+    },
+    "role": {
+      "manager": "Direct manager approval",
+      "readOnly": "No approval right",
+      "routedUp": "Routed to your manager",
+      "admin": "Org admin review"
+    },
+    "sla": {
+      "waited": "Waited {{count}}d",
+      "locked": "Locked"
+    },
+    "action": {
+      "review": "Review",
+      "reviewEach": "Review one by one",
+      "readonly": "View only"
+    },
+    "kind": {
+      "profile": "Regular capability profile",
+      "workload": "Workload change",
+      "collab": "Cross-department loan",
+      "appeal": "Capability profile appeal"
+    },
+    "delegates": "Reporting-line delegation (read-only): {{names}}",
+    "emptyBucket": "Nothing pending in this group",
+    "workloadSub": "Workload change · requested {{percent}}%",
+    "redactedSub": "Cross-department loan · other departments' people and approval details are hidden",
+    "batchSelect": "Add \"{{name}}\" to the safe batch",
+    "batch": {
+      "title": "Restricted batch approval · {{count}} low-risk profiles selected",
+      "excluded": "{{count}} high-risk items excluded (loan, rush, critical path, own appeal, feedback)",
+      "line": "{{name}} ({{dept}}): {{change}}",
+      "acting": "Reporting-line delegation · acting for {{name}} (actingFor) · logged for audit",
+      "confirmAdmin": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
+      "confirmRequest": "I checked each of these {{count}} low-risk changes. I know I can ask an org admin to revoke them in the audit log within 24 hours.",
+      "sameEmployee": "Only 1 item per employee per safe batch, so each stays revocable for 24 hours",
+      "limit": "A safe batch holds at most {{max}} items. Submit the current batch first",
+      "submit": "Confirm batch approval ({{count}})"
+    }
   }
 }

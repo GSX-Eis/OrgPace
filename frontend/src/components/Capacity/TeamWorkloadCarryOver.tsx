@@ -1,15 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Undo2 } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   CapacityService,
   type CarryOverPlanItem,
+  type CarryOverPreview,
   type CarryOverRevertPreview,
 } from "@/client"
-import { HelpTip } from "@/components/Common/WorkbenchPrimitives"
 import { SetupError } from "@/components/Setup/SetupError"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogClose,
@@ -20,20 +22,47 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
-import { capacityKeys, invalidateWorkloadMutation } from "./queries"
+import { Label } from "@/components/ui/label"
+import { invalidateWorkloadMutation } from "./queries"
 import { formatCapacityPercent, formatDateOptional, weekLabel } from "./shared"
+import {
+  CARRY_OVER_MAX_ROWS,
+  carryOverPreviewSignature,
+  deriveCarryOverPreviewState,
+  effectiveWeekCap,
+  INVALIDATED_CARRY_OVER_SIGNATURE,
+  resolveCappedRingState,
+} from "./workloadMatrixHelpers"
 
 export const carryOverMutationKey = (orgId: string) =>
   ["capacity", orgId, "carry-over-mutation"] as const
 
 export function TeamWorkloadCarryOverControls({
   orgId,
-  department,
+  selectedPlanItems,
+  platformByEmployee,
+  capByEmployee,
+  regularCapPercent = 70,
+  reversibleCount,
+  latestBatch,
+  isFetching,
+  onClearSelection,
+  onCommitted,
+  onReverted,
   onBeforeOpen,
   onMessage,
 }: {
   orgId: string
-  department: string
+  selectedPlanItems: CarryOverPlanItem[]
+  platformByEmployee?: Map<string, number>
+  capByEmployee?: Map<string, number>
+  regularCapPercent?: number
+  reversibleCount: number
+  latestBatch: CarryOverPreview["latest_batch"]
+  isFetching: boolean
+  onClearSelection: () => void
+  onCommitted: (items: CarryOverPlanItem[]) => void
+  onReverted: () => void
   onBeforeOpen: () => void
   onMessage: (message: string) => void
 }) {
@@ -42,29 +71,13 @@ export function TeamWorkloadCarryOverControls({
   const [previewItems, setPreviewItems] = useState<CarryOverPlanItem[] | null>(
     null,
   )
+  const [confirmChecked, setConfirmChecked] = useState(false)
   const [revertDialogOpen, setRevertDialogOpen] = useState(false)
   const [revertPreview, setRevertPreview] =
     useState<CarryOverRevertPreview | null>(null)
+  const [previewSignature, setPreviewSignature] = useState<string | null>(null)
 
-  const carryOverPreview = useQuery({
-    queryKey: capacityKeys.carryOverPreview(orgId, department),
-    queryFn: async () =>
-      (
-        await CapacityService.previewCapacityCarryOver({
-          path: { org_id: orgId },
-          query: {
-            department_id: department === "all" ? undefined : department,
-          },
-        })
-      ).data,
-  })
-
-  const planItems = carryOverPreview.data?.items ?? []
-  const skippedCount = carryOverPreview.data?.skipped_no_baseline ?? 0
-  const reversibleCount = carryOverPreview.data?.reversible_count ?? 0
-  const latestBatch = carryOverPreview.data?.latest_batch ?? null
   const sep = t("capacity.common.listSeparator")
-  const semi = t("capacity.common.semicolonSeparator")
 
   const confirm = useMutation({
     mutationKey: carryOverMutationKey(orgId),
@@ -80,8 +93,11 @@ export function TeamWorkloadCarryOverControls({
           })),
         },
       }),
-    onSuccess: (response) => {
+    onSuccess: (response, submittedItems) => {
       setPreviewItems(null)
+      setPreviewSignature(null)
+      setConfirmChecked(false)
+      onCommitted(submittedItems)
       onMessage(
         t("capacity.team.carrySuccess", { count: response.data.items.length }),
       )
@@ -114,6 +130,7 @@ export function TeamWorkloadCarryOverControls({
       ).join(sep)
       setRevertDialogOpen(false)
       setRevertPreview(null)
+      onReverted()
       onMessage(
         t("capacity.team.revertSuccess", {
           name: response.data.created_by_name,
@@ -128,50 +145,61 @@ export function TeamWorkloadCarryOverControls({
     },
   })
 
-  const carrySummary =
-    planItems.length > 200
-      ? t("capacity.team.carryOverLimit")
-      : planItems.length
-        ? t("capacity.team.carryOverSummary", {
-            items: planItems
-              .slice(0, 5)
-              .map((item) =>
-                t("capacity.team.carryOverItemInline", {
-                  name: item.employee_name,
-                  week: weekLabel(item.target_week_start),
-                  percent: formatCapacityPercent(item.other_percent),
-                }),
-              )
-              .join(semi),
-            more:
-              planItems.length > 5
-                ? t("capacity.team.carryOverMore", { count: planItems.length })
-                : "",
-            skipped: skippedCount
-              ? t("capacity.team.carryOverExtraSkipped", {
-                  count: skippedCount,
-                })
-              : "",
-          })
-        : skippedCount
-          ? t("capacity.team.carryOverNoneWithSkipped", { count: skippedCount })
-          : t("capacity.team.carryOverNone")
+  const openDiffModal = (items: CarryOverPlanItem[]) => {
+    if (!items.length || items.length > CARRY_OVER_MAX_ROWS || isFetching)
+      return
+    confirm.reset()
+    setConfirmChecked(false)
+    onBeforeOpen()
+    setPreviewItems(items)
+    setPreviewSignature(
+      carryOverPreviewSignature(items, platformByEmployee, capByEmployee),
+    )
+  }
+
+  const { isPreviewStale, effectiveConfirmed } = deriveCarryOverPreviewState({
+    previewItems,
+    previewSignature,
+    selectedPlanItems,
+    platformByEmployee,
+    capByEmployee,
+    isFetching,
+    confirmChecked,
+  })
+  // latch: once stale, stay voided until the user previews again
+  if (previewItems && isPreviewStale) {
+    if (confirmChecked) setConfirmChecked(false)
+    if (previewSignature !== INVALIDATED_CARRY_OVER_SIGNATURE)
+      setPreviewSignature(INVALIDATED_CARRY_OVER_SIGNATURE)
+  }
+  const overLimitSelection = selectedPlanItems.length > CARRY_OVER_MAX_ROWS
+  const totalOf = (item: CarryOverPlanItem) =>
+    item.other_percent + (platformByEmployee?.get(item.employee_id) ?? 0)
+
+  const tierLabel = (item: CarryOverPlanItem) => {
+    const cap = effectiveWeekCap(capByEmployee?.get(item.employee_id))
+    const state = resolveCappedRingState(
+      totalOf(item),
+      Math.min(cap, regularCapPercent),
+      cap,
+    )
+    if (state === "over_limit") return t("capacity.ring.overLimit")
+    if (state === "elastic") return t("capacity.ring.elastic")
+    return t("capacity.ring.regular")
+  }
 
   return (
     <>
-      <HelpTip
-        label={t("capacity.team.carryOverHelpLabel")}
-        content={carrySummary}
-      />
       <Dialog
         open={!!previewItems}
         onOpenChange={(open) => {
           if (confirm.isPending) return
-          if (!open) setPreviewItems(null)
-          else if (planItems.length && !carryOverPreview.isFetching) {
-            confirm.reset()
-            onBeforeOpen()
-            setPreviewItems(planItems)
+          if (!open) {
+            setPreviewItems(null)
+            setPreviewSignature(null)
+            setConfirmChecked(false)
+          } else {
+            openDiffModal(selectedPlanItems)
           }
         }}
       >
@@ -180,11 +208,17 @@ export function TeamWorkloadCarryOverControls({
             size="sm"
             variant="outline"
             aria-label={t("capacity.team.carryOverBtn")}
-            title={carrySummary}
+            title={
+              overLimitSelection
+                ? t("capacity.team.carryOverLimit")
+                : selectedPlanItems.length === 0
+                  ? t("capacity.team.carryOverNeedSelection")
+                  : undefined
+            }
             disabled={
-              !planItems.length ||
-              planItems.length > 200 ||
-              carryOverPreview.isFetching ||
+              selectedPlanItems.length === 0 ||
+              overLimitSelection ||
+              isFetching ||
               confirm.isPending ||
               revert.isPending
             }
@@ -194,7 +228,7 @@ export function TeamWorkloadCarryOverControls({
         </DialogTrigger>
         {previewItems && (
           <DialogContent
-            className="flex max-h-[90dvh] flex-col"
+            className="flex max-h-[90dvh] max-w-2xl flex-col"
             showCloseButton={false}
           >
             <DialogHeader>
@@ -205,33 +239,115 @@ export function TeamWorkloadCarryOverControls({
                 })}
               </DialogDescription>
             </DialogHeader>
-            <ul
-              aria-label={t("capacity.team.carryOverAffectedAria")}
-              className="min-h-0 divide-y overflow-y-auto rounded-md border px-3"
-            >
-              {previewItems.map((item) => (
-                <li
-                  key={item.employee_id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
+            <div className="rounded-md border border-teal-500/40 bg-teal-500/10 p-3 text-xs text-teal-900 dark:text-teal-200">
+              {t("capacity.team.carryOverAtomicGuarantee", {
+                count: previewItems.length,
+              })}
+            </div>
+            <div className="min-h-0 overflow-auto rounded-md border">
+              <table
+                aria-label={t("capacity.team.carryOverAffectedAria")}
+                className="w-full text-left text-xs"
+              >
+                <thead className="border-b bg-muted/60">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">
+                      {t("capacity.team.diffColEmployee")}
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      {t("capacity.team.diffColDept")}
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      {t("capacity.team.diffColBaseline")}
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      {t("capacity.team.diffColChange")}
+                    </th>
+                    <th className="px-3 py-2 font-medium">
+                      {t("capacity.team.diffColPlatform")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {previewItems.map((item) => (
+                    <tr key={item.employee_id}>
+                      <td className="px-3 py-2 font-medium">
+                        {item.employee_name}
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        {item.department_name ??
+                          t("capacity.gantt.unassignedDept")}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        {t("capacity.team.diffBaselineValue", {
+                          week: weekLabel(item.baseline_week_start),
+                          percent: formatCapacityPercent(item.other_percent),
+                        })}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">
+                        <span className="text-muted-foreground">
+                          {item.before_state === "stale"
+                            ? t("capacity.workload.statusStale")
+                            : t("capacity.gantt.unconfirmed")}
+                        </span>{" "}
+                        →{" "}
+                        <span className="font-semibold text-foreground">
+                          {formatCapacityPercent(totalOf(item))}{" "}
+                          {tierLabel(item)}
+                        </span>
+                        <span className="block text-[11px] text-muted-foreground">
+                          {weekLabel(item.target_week_start)}（
+                          {item.target_week_start}）
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        {t("capacity.team.diffPlatformZeroChange")}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="rounded-md border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+              {t("capacity.team.carryOverRevertDisclosure")}
+            </div>
+            <div className="flex items-start gap-2 rounded-md border p-2.5">
+              <Checkbox
+                id="carry-over-confirm-checkbox"
+                checked={effectiveConfirmed}
+                disabled={confirm.isPending || isFetching || isPreviewStale}
+                onCheckedChange={(val) => setConfirmChecked(val === true)}
+              />
+              <Label
+                htmlFor="carry-over-confirm-checkbox"
+                className="cursor-pointer text-xs leading-relaxed font-normal"
+              >
+                {t("capacity.team.carryOverConfirmCheckLabel")}
+              </Label>
+            </div>
+            {isPreviewStale && (
+              <div
+                role="alert"
+                data-testid="carry-over-preview-stale"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <span>{t("capacity.team.carryOverPreviewStale")}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    isFetching ||
+                    confirm.isPending ||
+                    selectedPlanItems.length === 0 ||
+                    overLimitSelection
+                  }
+                  onClick={() => openDiffModal(selectedPlanItems)}
                 >
-                  <div className="min-w-0">
-                    <p className="font-medium break-words">
-                      {item.employee_name}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {t("capacity.team.carryOverItemWeek", {
-                        baseline: weekLabel(item.baseline_week_start),
-                        targetWeek: weekLabel(item.target_week_start),
-                        targetDate: item.target_week_start,
-                      })}
-                    </p>
-                  </div>
-                  <span className="shrink-0 font-medium tabular-nums">
-                    {formatCapacityPercent(item.other_percent)}
-                  </span>
-                </li>
-              ))}
-            </ul>
+                  {t("capacity.team.carryOverRepreview")}
+                </Button>
+              </div>
+            )}
             <SetupError error={confirm.error} />
             <DialogFooter>
               <DialogClose asChild>
@@ -240,17 +356,37 @@ export function TeamWorkloadCarryOverControls({
                 </Button>
               </DialogClose>
               <Button
-                disabled={confirm.isPending}
-                onClick={() => confirm.mutate(previewItems)}
+                disabled={
+                  !effectiveConfirmed ||
+                  confirm.isPending ||
+                  isFetching ||
+                  isPreviewStale ||
+                  previewItems.length === 0 ||
+                  previewItems.length > CARRY_OVER_MAX_ROWS
+                }
+                onClick={() => {
+                  if (
+                    !effectiveConfirmed ||
+                    isPreviewStale ||
+                    isFetching ||
+                    !previewItems.length ||
+                    previewItems.length > CARRY_OVER_MAX_ROWS
+                  )
+                    return
+                  confirm.mutate(previewItems)
+                }}
               >
                 {confirm.isPending
                   ? t("capacity.team.confirming")
-                  : t("capacity.team.confirmCarryOver")}
+                  : t("capacity.team.confirmCarryOverCount", {
+                      count: previewItems.length,
+                    })}
               </Button>
             </DialogFooter>
           </DialogContent>
         )}
       </Dialog>
+
       <Dialog
         open={revertDialogOpen}
         onOpenChange={(open) => {
@@ -265,7 +401,7 @@ export function TeamWorkloadCarryOverControls({
       >
         <Button
           size="sm"
-          variant="outline"
+          variant={latestBatch ? "secondary" : "outline"}
           aria-label={t("capacity.team.revertAria")}
           title={
             latestBatch
@@ -278,7 +414,7 @@ export function TeamWorkloadCarryOverControls({
             !reversibleCount ||
             revert.isPending ||
             confirm.isPending ||
-            carryOverPreview.isFetching
+            isFetching
           }
           onClick={() => {
             onBeforeOpen()
@@ -292,7 +428,11 @@ export function TeamWorkloadCarryOverControls({
           <span>
             {revert.isPending
               ? t("capacity.team.reverting")
-              : t("capacity.team.revertBtn")}
+              : latestBatch
+                ? t("capacity.team.revertBtnWithOperator", {
+                    name: latestBatch.created_by_name,
+                  })
+                : t("capacity.team.revertBtn")}
           </span>
         </Button>
         <DialogContent
@@ -436,6 +576,64 @@ export function TeamWorkloadCarryOverControls({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {selectedPlanItems.length > 0 && (
+        <div
+          data-testid="carry-over-floating-dock"
+          className="fixed bottom-4 left-1/2 z-40 flex w-[min(92vw,760px)] -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-slate-50 shadow-xl"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              <Badge className="bg-teal-600 text-white hover:bg-teal-600">
+                {t("capacity.team.dockSelectedCount", {
+                  count: selectedPlanItems.length,
+                })}
+              </Badge>
+              <span className="truncate">
+                {selectedPlanItems
+                  .slice(0, 4)
+                  .map((i) => i.employee_name)
+                  .join(sep)}
+                {selectedPlanItems.length > 4
+                  ? t("capacity.team.carryOverMore", {
+                      count: selectedPlanItems.length,
+                    })
+                  : ""}
+              </span>
+            </div>
+            <p className="text-xs text-slate-300">
+              {t("capacity.team.carryOverAtomicGuarantee", {
+                count: selectedPlanItems.length,
+              })}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="text-slate-200 hover:bg-slate-800 hover:text-white"
+              onClick={onClearSelection}
+            >
+              {t("capacity.team.dockClearBtn")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="bg-teal-600 text-white hover:bg-teal-500"
+              disabled={confirm.isPending || isFetching || overLimitSelection}
+              title={
+                overLimitSelection
+                  ? t("capacity.team.carryOverLimit")
+                  : undefined
+              }
+              onClick={() => openDiffModal(selectedPlanItems)}
+            >
+              {t("capacity.team.dockPreviewBtn")}
+            </Button>
+          </div>
+        </div>
+      )}
     </>
   )
 }

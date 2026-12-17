@@ -68,7 +68,15 @@ test("manual console completes all fifteen tabs without a model", async ({
       enabled: false,
       has_api_key: false,
     })
-    await post("/setup/steps/model/skip")
+    for (const key of [
+      "model",
+      "capabilities",
+      "roster",
+      "accounts",
+      "approval_policy",
+    ]) {
+      await post(`/setup/steps/${key}/skip`)
+    }
     await logInUser(page, email, password)
     await expect(page).toHaveURL(/\/assistant\?mode=admin$/)
     await expect(page.getByRole("log")).toContainText(
@@ -153,7 +161,8 @@ test("manual console completes all fifteen tabs without a model", async ({
   })
 
   await test.step("rules / dictionary: publish through the web editor", async () => {
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    const enterAdmin = page.getByTestId("enter-admin-space")
+    if (await enterAdmin.isVisible()) await enterAdmin.click()
     await page.getByRole("link", { name: "能力词典", exact: true }).click()
     await page.getByRole("button", { name: "编辑词典", exact: true }).click()
     const editor = page.getByRole("region", { name: "网页编辑能力词典" })
@@ -181,6 +190,7 @@ test("manual console completes all fifteen tabs without a model", async ({
     await page.getByRole("link", { name: "审批规则", exact: true }).click()
     const form = page.getByRole("form", { name: "审批规则", exact: true })
     await form.getByLabel("员工确认期限（天）").fill("7")
+    await form.getByTestId("policy-write-gate-confirm").check()
     await form.getByRole("button", { name: "保存审批规则" }).click()
     await expect(form.getByRole("status")).toContainText("审批规则已保存")
     await page.reload()
@@ -206,6 +216,7 @@ test("manual console completes all fifteen tabs without a model", async ({
     await section.getByRole("combobox", { name: "提醒周期" }).click()
     await page.getByRole("option", { name: "每年", exact: true }).click()
     await section.getByLabel("证据过期提醒（月）").fill("36")
+    await section.getByTestId("policy-write-gate-confirm").check()
     await section.getByRole("button", { name: "保存提醒设置" }).click()
     await expect(section.getByRole("status")).toContainText("已保存")
     await page.reload()
@@ -214,7 +225,9 @@ test("manual console completes all fifteen tabs without a model", async ({
   })
 
   await test.step("data / sources: save Jira and import work records", async () => {
-    await page.getByRole("link", { name: "设置", exact: true }).click()
+    await page
+      .getByRole("link", { name: "数据与 AI 中心", exact: true })
+      .click()
     await page.getByRole("link", { name: "数据来源", exact: true }).click()
     await page
       .getByRole("button", { name: "配置 Jira Cloud", exact: true })
@@ -339,7 +352,7 @@ test("manual console completes all fifteen tabs without a model", async ({
     expect(seeded.ok(), await seeded.text()).toBeTruthy()
     const employeePath = `/employees/${accounts.data[0].id}`
     await page.goto(employeePath)
-    const banner = page.getByText("争议处理 · 1 项待处理", { exact: true })
+    const banner = page.getByText("申诉复核 · 1 项待处理", { exact: true })
     await expect(banner).toBeVisible()
     await expect(page.getByText("申诉原因：希望补充合成依据")).toBeHidden()
     await banner.click()
@@ -347,6 +360,7 @@ test("manual console completes all fifteen tabs without a model", async ({
     await page.goto(`${employeePath}?tab=appeals`)
     await expect(page.getByText("申诉原因：希望补充合成依据")).toBeVisible()
     await page.getByLabel("处理说明").fill("请补充后重新提交")
+    await page.getByTestId("appeal-confirm-check").check()
     await page.getByRole("button", { name: "允许重新提交" }).click()
     await expect(
       page.getByRole("status").filter({ hasText: "待处理申诉" }),
@@ -387,7 +401,9 @@ test("manual console completes all fifteen tabs without a model", async ({
   })
 
   await test.step("data / IM: save Feishu credentials without a live connection", async () => {
-    await page.getByRole("link", { name: "设置", exact: true }).click()
+    await page
+      .getByRole("link", { name: "数据与 AI 中心", exact: true })
+      .click()
     await page.getByRole("link", { name: "IM 入口", exact: true }).click()
     await page.getByRole("button", { name: "配置 飞书", exact: true }).click()
     const form = page.getByRole("form", { name: "飞书", exact: true })
@@ -438,7 +454,6 @@ test("manual console completes all fifteen tabs without a model", async ({
       .getByRole("link", { name: "去处理", exact: true })
       .click()
     await expect(page).toHaveURL("/admin/data-ai?tab=model")
-    await page.getByRole("link", { name: "设置", exact: true }).click()
     await page.getByRole("link", { name: "审计日志", exact: true }).click()
     await page.getByRole("combobox", { name: "操作类型筛选" }).click()
     await page.getByRole("option", { name: "角色", exact: true }).click()

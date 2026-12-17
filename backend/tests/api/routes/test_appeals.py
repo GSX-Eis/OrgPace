@@ -12,7 +12,11 @@ from app.authz.principal import Principal
 from app.core.security import create_access_token
 from app.domains.audit.models import AuditEvent
 from app.domains.change_request import employee
-from app.domains.change_request.models import ChangeItemEvidence, ItemDecision
+from app.domains.change_request.models import (
+    ChangeItem,
+    ChangeItemEvidence,
+    ItemDecision,
+)
 from app.domains.change_request.service import review_statuses
 from app.domains.employee_tools import EMPLOYEE_TOOLS
 from app.domains.evidence.models import Evidence
@@ -74,10 +78,20 @@ def test_appeal_lifecycle(db: Session, demo: tuple, status: str) -> None:
     row = _seed_legacy_appeal(
         db, owner, request.id, request.items[0].id, "合成申诉原因"
     )
-    assert [
-        item.id
-        for item in appeal.list_disputes(admin, db, employee_id=owner.employee_id)
-    ] == [row.id]
+    changed = db.get(ChangeItem, request.items[0].id)
+    changed.objection = "合成员工反馈"
+    db.commit()
+    listed = appeal.list_disputes(admin, db, employee_id=owner.employee_id)
+    assert [item.id for item in listed] == [row.id]
+    # NERE-2819: the queue carries a read-only before/after diff and the employee feedback.
+    target = db.get(ProfileClaim, changed.target_claim_id)
+    assert (
+        listed[0].before_level,
+        listed[0].before_statement,
+        listed[0].after_level,
+        listed[0].after_statement,
+        listed[0].employee_feedback,
+    ) == (target.level, target.statement, "routine", "合成的更新判断", "合成员工反馈")
     assert not appeal.list_disputes(admin, db, employee_id=uuid4())
     assert (
         next(
@@ -179,6 +193,39 @@ def test_appeal_lifecycle(db: Session, demo: tuple, status: str) -> None:
             employee.submit(owner, db, draft.id, draft.revision, "web").status
             == "pending_review"
         )
+
+
+def test_evidence_only_appeal_preserves_claim_comparison_nere2819(
+    db: Session, demo: tuple
+) -> None:
+    owner, request = pending(
+        db,
+        demo,
+        items=[
+            {
+                "op": "attach_evidence",
+                "capability_key": "backend_api",
+                "statement": "补依据",
+                "owner_statement": "合成补充依据",
+            }
+        ],
+    )
+    service.decide(
+        manager(db, demo),
+        db,
+        request.id,
+        request.revision,
+        values(request, ItemDecision.REJECTED),
+    )
+    db.commit()
+    _seed_legacy_appeal(db, owner, request.id, request.items[0].id, "合成申诉")
+    item = db.get(ChangeItem, request.items[0].id)
+    claim = db.get(ProfileClaim, item.target_claim_id)
+    admin = actor(db, owner.org_id, "admin@demo.example.com")
+    [row] = appeal.list_disputes(admin, db, employee_id=owner.employee_id)
+    expected = (claim.level, claim.statement)
+    assert (row.before_level, row.before_statement) == expected
+    assert (row.after_level, row.after_statement) == expected
 
 
 @pytest.mark.usefixtures("enable_external_mcp")

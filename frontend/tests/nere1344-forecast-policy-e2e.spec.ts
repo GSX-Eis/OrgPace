@@ -201,8 +201,9 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
   const capInput = page.getByLabel("员工默认建议分配上限（配额 %）")
   await expect(capInput).toHaveValue("70")
   await expect(
-    page.getByText("预留弹性空间：30%（用于临时/紧急外部需求）"),
+    page.getByText("预留赶工额度：30%（用于临时/紧急外部需求）"),
   ).toBeVisible()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await expect(page.getByText("70% / 30%")).toBeVisible()
@@ -349,7 +350,7 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
   })
   await w2DetailsDrawer.getByRole("button", { name: "转为正式确认" }).click()
   const w2EditDrawer = page.getByRole("dialog", {
-    name: "设置周投入 · 仓储闲员",
+    name: "设置周负荷 · 仓储闲员",
   })
   await w2EditDrawer.getByLabel("其他工作占比（%）").fill("25")
   await w2EditDrawer.getByRole("button", { name: "确认设置" }).click()
@@ -441,6 +442,7 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
   let sawGetForecastConfig = false
   let sawPrepareForecastPolicy = false
   let sawPrepareForecastEvent = false
+  let sawRetiredFeasibilityHint = false
 
   const server = createServer(async (req, res) => {
     let raw = ""
@@ -616,10 +618,15 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
       }
       finishReason = "tool_calls"
     } else {
+      const toolContent =
+        typeof lastMessage.content === "string"
+          ? lastMessage.content
+          : JSON.stringify(lastMessage.content ?? "")
+      sawRetiredFeasibilityHint = toolContent.includes("inspect_people")
       delta = {
         role: "assistant",
         content:
-          "已完成跨部门可行性评估：仓储部在下周无进货事件重算后基于预测基线可承接该需求，需动用弹性空间并由目标部门经理最终确认。",
+          "旧版跨部门可行性评估工具已停用，请前往新版协作工作台使用项目图谱原语完成部门评估与协同调度。",
       }
     }
 
@@ -774,31 +781,12 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
     await reqPanel.getByRole("button", { name: "发送", exact: true }).click()
 
     const reqLog = page.getByRole("log")
-    const feasibilityCard = reqLog.getByRole("region", {
-      name: "合成交付跨部门可行性",
-    })
-    await expect(feasibilityCard).toContainText(
-      `评估时间窗 ${week1} 至 ${week1End} · 常规配额 70% / 弹性空间 30%`,
-    )
-    const warehouseDeptItem = feasibilityCard
-      .getByRole("listitem")
-      .filter({ hasText: "仓储部" })
-    // 仓储部 2 人在 week1 预测分别为 W1=30%、W2=10%，均值 (30+10)/2 = 20%
-    // 常规配额已用 20%/余量 50%，弹性空间已用 0%/余量 30%
-    await expect(warehouseDeptItem).toContainText("20%")
-    await expect(warehouseDeptItem).toContainText(
-      "常规配额（上限 70%）：已用 20% · 余量 50%",
-    )
-    await expect(warehouseDeptItem).toContainText(
-      "弹性空间（30%）：已用 0% · 余量 30%",
-    )
-    await expect(warehouseDeptItem).toContainText("有空承接")
-    await expect(warehouseDeptItem).toContainText("预测基线")
-    await expect(warehouseDeptItem).toContainText("需动用弹性空间")
-    await expect(warehouseDeptItem).toContainText(`最早可能开始：${week1}`)
-    await expect(feasibilityCard).toContainText(
-      "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。",
-    )
+    await expect(reqLog).toContainText("旧版跨部门可行性评估工具已停用")
+    await expect(reqLog).toContainText("新版协作工作台")
+    expect(sawRetiredFeasibilityHint).toBe(true)
+    await expect(
+      reqLog.getByRole("region", { name: "合成交付跨部门可行性" }),
+    ).toHaveCount(0)
 
     for (const code of ["WM", "W1", "W2", "DM", "D1", "D2"]) {
       const member = person(code)
@@ -819,7 +807,7 @@ test("NERE-1344：差异化预测策略、双向回归、助手业务波动事�
     }
 
     await expectChineseCopy(page)
-    await feasibilityCard.scrollIntoViewIfNeeded()
+    await reqPanel.scrollIntoViewIfNeeded()
     await captureDesktop(
       page,
       testInfo,

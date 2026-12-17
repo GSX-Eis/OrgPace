@@ -29,6 +29,7 @@ from app.domains.capacity.schemas import (
     WorkloadQuery,
     WorkloadRequestInput,
     WorkloadRequestList,
+    WorkloadRequestPreview,
     WorkloadRequestPublic,
     WorkloadWeeksInput,
 )
@@ -179,3 +180,10 @@ def decide_workload_request(
     result = workload.decide_workload_request(principal, session, request_id, body)
     session.commit()
     return result
+
+
+@router.get("/capacity/workload-requests/{request_id}/preview")
+def preview_workload_request(
+    principal: OrgPrincipalDep, session: SessionDep, request_id: UUID
+) -> WorkloadRequestPreview:
+    return workload.preview_workload_request(principal, session, request_id)

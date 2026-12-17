@@ -7,6 +7,7 @@ import {
 
 function subscribe(callback: () => void) {
   const unsubscribe = subscribeToAssistantTurns(callback)
+  if (typeof window === "undefined") return unsubscribe
   window.addEventListener("storage", callback)
   return () => {
     unsubscribe()
@@ -15,7 +16,10 @@ function subscribe(callback: () => void) {
 }
 
 export function getCurrentConversation(key: string) {
-  return getAssistantSession(key) ?? localStorage.getItem(key)
+  return (
+    getAssistantSession(key) ??
+    (typeof localStorage !== "undefined" ? localStorage.getItem(key) : null)
+  )
 }
 
 export function useCurrentConversation(key: string | undefined) {
@@ -26,6 +30,6 @@ export function useCurrentConversation(key: string | undefined) {
 
 export function rememberConversation(key: string, id: string) {
   selectAssistantSession(key, id)
-  localStorage.setItem(key, id)
-  window.dispatchEvent(new Event("storage"))
+  if (typeof localStorage !== "undefined") localStorage.setItem(key, id)
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("storage"))
 }

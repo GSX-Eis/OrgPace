@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { createFileRoute, Link, Navigate } from "@tanstack/react-router"
+import { createFileRoute, Link } from "@tanstack/react-router"
 import type { ColumnDef } from "@tanstack/react-table"
 import type { TFunction } from "i18next"
 import { Search } from "lucide-react"
@@ -11,6 +11,7 @@ import {
   OrgsService,
   type ProgressReviewStatus,
 } from "@/client"
+import { AdminPermissionBoundary } from "@/components/Admin/AdminTabs"
 import { EmployeesAdminList } from "@/components/Admin/EmployeesAdminList"
 import {
   DataTable,
@@ -118,11 +119,18 @@ function columns(
 }
 
 function EmployeesPage() {
+  const { t } = useTranslation()
   const { org, roles } = useOrg()
   const { filter } = Route.useSearch()
   if (!org) return <OrgState />
+  // No redirect: a second hop would drop the legacy-migration banner that the old bookmark landed with.
   if (!roles.includes("org_admin") && !roles.includes("dept_manager"))
-    return <Navigate to="/" replace />
+    return (
+      <AdminPermissionBoundary
+        message={t("people.list.managerOnly.title")}
+        copy={{ description: t("people.list.managerOnly.description") }}
+      />
+    )
   return roles.includes("org_admin") ? (
     <EmployeesAdminList key={org.id} filter={filter} />
   ) : (

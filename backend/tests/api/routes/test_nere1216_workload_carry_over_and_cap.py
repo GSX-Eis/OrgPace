@@ -1,5 +1,6 @@
 from collections.abc import Generator
-from datetime import timedelta
+from datetime import date, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,13 +11,12 @@ from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capacity.calendar import FRESH_DAYS, this_week
 from app.domains.capacity.models import (
-    CapacityAssignment,
     CapacityCarryOver,
     CapacityCarryOverItem,
-    CapacityDemand,
     CapacityUnavailability,
     CapacityWeek,
 )
+from app.domains.collab import models as cm
 from app.domains.inbox.models import InboxItem, InboxKind
 from tests.api.routes.test_m6_capacity_workload import (
     capacity as base_capacity,
@@ -281,36 +281,6 @@ def test_manager_set_capacity_cap_and_leave_flag(
     enable(client, capacity)
     e2 = people["E02"]
     w0 = this_week(db, e2.org_id)
-    actor = user_id(db, people["E01"])
-
-    # Assign 30% platform task in W0
-    demand = CapacityDemand(
-        org_id=e2.org_id,
-        requesting_department_id=e2.department_id,
-        target_department_id=e2.department_id,
-        requester_user_id=actor,
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=1,
-        allocation_percent=30,
-        window_start=w0,
-        window_end=w0 + timedelta(days=4),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    db.add(
-        CapacityAssignment(
-            org_id=e2.org_id,
-            demand_id=demand.id,
-            employee_id=e2.id,
-            allocation_percent=30,
-            start_date=w0,
-            due_date=w0 + timedelta(days=4),
-            assigned_by_user_id=actor,
-        )
-    )
-    db.commit()
 
     # Manager sets other_percent=20, capacity_percent=60, on_leave=True with explicit leave_dates for W0
     resp = client.put(
@@ -337,7 +307,7 @@ def test_manager_set_capacity_cap_and_leave_flag(
     mine = client.get(f"{url}/capacity/workloads/me", headers=auth["employee"]).json()
     week0 = mine["weeks"][0]
     assert week0["other_percent"] == 20
-    assert week0["platform_percent"] == 30
+    assert week0["platform_percent"] == 0
     assert week0["capacity_percent"] == 60
     assert len(mine["unavailabilities"]) == 1
 
@@ -437,6 +407,8 @@ def test_carry_over_permissions_conflict_and_preserve_custom_dates(
         f"{url}/capacity/weeks/carry-over/preview", headers=auth["manager"]
     ).json()
     e2_item = next(i for i in plan["items"] if i["employee_id"] == str(e2.id))
+    assert e2_item["before_state"] == "unconfirmed"
+    assert isinstance(e2_item["department_name"], str) and e2_item["department_name"]
     assert (
         client.post(
             f"{url}/capacity/weeks/carry-over",
@@ -491,3 +463,164 @@ def test_carry_over_permissions_conflict_and_preserve_custom_dates(
         ).status_code
         == 409
     )
+
+
+def _seed_platform_load(
+    db: Session,
+    org_id: UUID,
+    owner: UUID,
+    emp_id: UUID,
+    week: date,
+    pct: int,
+    *,
+    hold: bool,
+) -> None:
+    """Seed a formal platform commitment, or a pending hold, covering ``week``."""
+    end = week + timedelta(days=4)
+    goal = cm.CollabGoal(
+        org_id=org_id,
+        title="NERE-2716 load",
+        target_start=week,
+        target_end=end,
+        owner_user_id=owner,
+    )
+    db.add(goal)
+    db.flush()
+    work = cm.CollabWork(
+        org_id=org_id,
+        goal_id=goal.id,
+        title="work",
+        window_start=week,
+        window_end=end,
+    )
+    db.add(work)
+    db.flush()
+    commitment = {
+        "commitment_id": str(uuid4()),
+        "person_id": str(emp_id),
+        "work_id": str(work.id),
+        "allocation_percent": pct,
+        "start_date": week.isoformat(),
+        "end_date": end.isoformat(),
+        "role_in_work": "execution",
+    }
+    if hold:
+        db.add(
+            cm.CollabPatch(
+                org_id=org_id,
+                goal_id=goal.id,
+                kind=cm.PatchKind.PROPOSE,
+                ops=[{"op": "upsert_commitment", "commitment": commitment}],
+                proposed_by_user_id=owner,
+                hold_expires_at=utc_now() + timedelta(hours=24),
+            )
+        )
+    else:
+        db.add(
+            cm.CollabCommitment(
+                org_id=org_id,
+                goal_id=goal.id,
+                work_id=work.id,
+                employee_id=emp_id,
+                allocation_percent=pct,
+                start_date=week,
+                end_date=end,
+            )
+        )
+    db.commit()
+
+
+@pytest.mark.parametrize(
+    ("a_base", "a_platform", "a_hold", "a_late", "status", "lang"),
+    [
+        pytest.param(
+            75, 30, 0, 0, 422, "zh-CN", id="nere2716-105-over-capacity-atomic"
+        ),
+        pytest.param(70, 30, 0, 0, 200, "zh-CN", id="nere2716-exactly-100-allowed"),
+        pytest.param(40, 0, 20, 0, 409, "zh-CN", id="nere2716-active-hold-atomic"),
+        pytest.param(40, 0, 20, 0, 409, "en", id="nere2716-active-hold-english"),
+        pytest.param(75, 20, 0, 10, 422, "zh-CN", id="nere2716-stale-preview-over"),
+    ],
+)
+def test_carry_over_commit_rechecks_target_week_load_nere2716(
+    capacity: tuple,
+    db: Session,
+    client: TestClient,
+    a_base: int,
+    a_platform: int,
+    a_hold: int,
+    a_late: int,
+    status: int,
+    lang: str,
+) -> None:
+    url, people, auth = capacity
+    enable(client, capacity)
+    a, b = people["E02"], people["E03"]
+    org_id, owner = a.org_id, user_id(db, people["E01"])
+    w0 = this_week(db, org_id)
+    w1 = w0 + timedelta(weeks=1)
+    for emp, base in ((a, a_base), (b, 40)):
+        db.add(
+            CapacityWeek(
+                org_id=org_id,
+                employee_id=emp.id,
+                week_start=w0,
+                other_percent=base,
+                confirmed_by_user_id=owner,
+            )
+        )
+    db.commit()
+    for emp, pct, hold in ((a, a_platform, False), (a, a_hold, True), (b, 20, False)):
+        if pct:
+            _seed_platform_load(db, org_id, owner, emp.id, w1, pct, hold=hold)
+    plan = client.get(
+        f"{url}/capacity/weeks/carry-over/preview", headers=auth["manager"]
+    ).json()["items"]
+    if a_late:
+        _seed_platform_load(db, org_id, owner, a.id, w1, a_late, hold=False)
+    payload = [
+        {
+            "employee_id": i["employee_id"],
+            "week_start": i["target_week_start"],
+            "baseline_week_start": i["baseline_week_start"],
+            "other_percent": i["other_percent"],
+        }
+        for i in plan
+        if i["employee_id"] in {str(a.id), str(b.id)}
+    ]
+    assert len(payload) == 2 and {p["week_start"] for p in payload} == {w1.isoformat()}
+
+    response = client.post(
+        f"{url}/capacity/weeks/carry-over",
+        headers={**auth["manager"], "Accept-Language": lang},
+        json={"items": payload},
+    )
+    assert response.status_code == status, response.text
+    db.expire_all()
+    written = {
+        r.employee_id
+        for r in db.exec(
+            select(CapacityWeek).where(
+                CapacityWeek.org_id == org_id, CapacityWeek.week_start == w1
+            )
+        ).all()
+    }
+    batches = db.exec(
+        select(CapacityCarryOver).where(CapacityCarryOver.org_id == org_id)
+    ).all()
+    if status == 200:
+        assert written == {a.id, b.id} and len(batches) == 1
+        return
+    assert written == set() and batches == []
+    if status == 422:
+        detail = response.json()["detail"]
+        assert detail["code"] == "over_capacity"
+        assert [v["employee_id"] for v in detail["violations"]] == [str(a.id)]
+    if status == 409:
+        assert (
+            response.json()["detail"]
+            == {
+                "zh-CN": "目标周存在待确认预占冲突，请刷新后重试",
+                "en": "The target week has a pending hold. Please refresh and try again.",
+            }[lang]
+        )

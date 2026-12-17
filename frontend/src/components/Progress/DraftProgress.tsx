@@ -112,7 +112,11 @@ export function DraftProgress({
           {data.mode === "none" && (
             <div role="alert" className="rounded-lg border p-2">
               <p>{t("admin.draftProgress.noModelNotice")}</p>
-              <Link className="underline" to="/admin/model">
+              <Link
+                className="underline"
+                to="/admin/data-ai"
+                search={{ tab: "model" }}
+              >
                 {t("admin.draftProgress.goConfigureModel")}
               </Link>
             </div>

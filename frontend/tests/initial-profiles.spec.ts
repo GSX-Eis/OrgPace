@@ -269,7 +269,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(
     page.getByRole("heading", { name: "待你确认：初始画像草稿" }),
@@ -312,7 +312,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     if (initial) {
       await page
         .getByRole("region", { name: "初始画像草稿", exact: true })
-        .getByRole("button", { name: "提异议", exact: true })
+        .getByRole("button", { name: "补充反馈", exact: true })
         .first()
         .click()
     } else {
@@ -330,7 +330,7 @@ test("employee reviews initial profile and updates on desktop and mobile", async
     let editor = page.getByRole("dialog")
     if (initial)
       await editor
-        .getByLabel("异议原因")
+        .getByLabel("审批前反馈原因")
         .first()
         .fill("系统判断的工作范围需要本人补充")
     if (initial) {
@@ -659,12 +659,12 @@ for (const username of [
       page.getByRole("link", { name: "首页", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/data-ai?tab=model")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(
       page.getByRole("region", { name: "初始画像起草进度", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/data-ai?tab=sources")
-    await expect(page.getByRole("alert")).toHaveText("需要企业管理员权限")
+    await expect(page.getByRole("alert")).toContainText("需要企业管理员权限")
     await expect(
       page.getByRole("region", { name: "同步记录", exact: true }),
     ).toHaveCount(0)
@@ -696,7 +696,7 @@ test("no model shows configuration guidance and disables drafting", async ({
   )
   await expect(
     progress.getByRole("link", { name: "去配置模型" }),
-  ).toHaveAttribute("href", "/admin/model")
+  ).toHaveAttribute("href", "/admin/data-ai?tab=model")
   await expect(
     progress.getByRole("button", { name: "重新起草全部" }),
   ).toBeDisabled()
@@ -723,7 +723,9 @@ test("administrator previews and confirms overdue initial handover", async ({
     process.env.DEMO_USER_PASSWORD!,
   )
   await page.goto("/admin/data-ai?tab=model")
-  await expect(page.getByText("满 14 天未处理、可批量送审：2 人")).toBeVisible()
+  await expect(
+    page.getByText("满 14 天未处理、可批量提交审批：2 人"),
+  ).toBeVisible()
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("2 名员工")
     await dialog.accept()
@@ -731,10 +733,10 @@ test("administrator previews and confirms overdue initial handover", async ({
   const posted = page.waitForRequest(
     (r) => r.url().endsWith("/hand-over") && r.method() === "POST",
   )
-  await page.getByRole("button", { name: "批量送审", exact: true }).click()
+  await page.getByRole("button", { name: "批量提交审批", exact: true }).click()
   await posted
-  await expect(page.getByText("已送审 2 人", { exact: true })).toBeVisible()
+  await expect(page.getByText("已提交审批 2 人", { exact: true })).toBeVisible()
   await expect(
-    page.getByRole("button", { name: "批量送审", exact: true }),
+    page.getByRole("button", { name: "批量提交审批", exact: true }),
   ).toBeDisabled()
 })

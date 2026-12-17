@@ -15,6 +15,7 @@ from app.domains.change_request.schemas import (
     RequestPreview,
     SubmitInput,
 )
+from app.domains.collab import rt_feedback as _rt_feedback  # noqa: F401
 from app.domains.evidence.models import EvidenceKind
 from app.domains.evidence.schemas import EvidenceList
 from app.domains.inbox import service as inbox
@@ -193,6 +194,7 @@ def read_inbox(
     pending_only: bool = False,
     unread_only: bool = False,
     kind: InboxKind | None = None,
+    notifications_only: bool = False,
 ) -> InboxList:
     return my_inbox(
         principal,
@@ -202,6 +204,7 @@ def read_inbox(
         pending_only=pending_only,
         unread_only=unread_only,
         kind=kind,
+        notifications_only=notifications_only,
     )
 
 

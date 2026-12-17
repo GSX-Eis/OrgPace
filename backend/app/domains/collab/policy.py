@@ -1,6 +1,6 @@
 """Dual-policy shell (VisibilityPolicy + ApprovalPolicy) around scheduling_core."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from enum import StrEnum
@@ -435,6 +435,10 @@ class ApprovalPolicy:
         graph: sc.WorldGraph,
         patch: sc.GraphPatch,
         employee_user_map: Mapping[UUID, UUID] | None = None,
+        employee_dept_map: Mapping[UUID, UUID | None] | None = None,
+        review_participants_map: (
+            Mapping[UUID, tuple[Sequence[UUID], Collection[UUID]]] | None
+        ) = None,
     ) -> ApprovalPlan:
         _need(proposer.org_id == org_id, "跨租户操作被拒绝")
         app_mode, (touched_set, within) = (
@@ -454,7 +458,11 @@ class ApprovalPolicy:
             return Req(Role.SELF_CONSENT, eid, frozenset({uid}) if uid else frozenset())
 
         def m_req(eid: UUID) -> RequiredApproval:
-            pri, dlg = routing.review_participants(session, org_id, eid)
+            pri, dlg = (
+                review_participants_map.get(eid, ((), ()))
+                if review_participants_map is not None
+                else routing.review_participants(session, org_id, eid)
+            )
             return Req(Role.MANAGER_OF_PERSON, eid, frozenset(pri), frozenset(dlg))
 
         reqs: list[RequiredApproval] = []
@@ -470,21 +478,18 @@ class ApprovalPolicy:
                 reqs.append(m_req(proposer.employee_id))
             can_direct = not reqs and not touches_self and (within or not touched_set)
         else:
-            depts, mdepts = (
-                _load_emp_depts(session, org_id, touched),
-                proposer.managed_department_ids,
-            )
+            can_direct = not needs_owner and not touched_set
+            if touched:
+                depts = (
+                    dict(employee_dept_map)
+                    if employee_dept_map is not None
+                    else _load_emp_depts(session, org_id, touched)
+                )
+                mdepts = proposer.managed_department_ids
 
-            def mgr(eid: UUID) -> bool:
-                return (d := depts.get(eid)) is not None and d in mdepts
+                def mgr(eid: UUID) -> bool:
+                    return (d := depts.get(eid)) is not None and d in mdepts
 
-            all_mgr = all(mgr(eid) for eid in touched)
-            can_direct = (
-                not needs_owner
-                and not touches_self
-                and (not touched_set or (within and all_mgr))
-            )
-            if not can_direct:
                 for eid in touched:
                     if eid == proposer.employee_id or not mgr(eid):
                         reqs.append(m_req(eid))
@@ -501,6 +506,7 @@ class ApprovalPolicy:
         *,
         org_id: UUID,
         proposed_by_user_id: UUID,
+        can_review_emp_ids: Collection[UUID] | None = None,
     ) -> None:
         _need(actor.org_id == org_id, "跨租户审批被拒绝")
         _need(actor.user_id is not None, "系统账号不可执行人工审批")
@@ -529,7 +535,11 @@ class ApprovalPolicy:
         elif role == ApprovalRole.MANAGER_OF_PERSON:
             _need(
                 subj is not None
-                and routing.can_review(session, actor, subj) is not None,
+                and (
+                    subj in can_review_emp_ids
+                    if can_review_emp_ids is not None
+                    else routing.can_review(session, actor, subj) is not None
+                ),
                 "仅管辖经理或授权代理可执行此审批",
             )
         else:

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CalendarOff, SlidersHorizontal } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CapacityService } from "@/client"
 import { TopbarActions } from "@/components/Common/TopbarSlot"
@@ -8,7 +8,6 @@ import { SideDrawer } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { Button } from "@/components/ui/button"
 import { useOrg } from "@/hooks/useOrg"
-import { MyAssignments } from "./MyAssignments"
 import { MyWorkloadOverview } from "./MyWorkloadOverview"
 import {
   MyWorkloadAdjustForm,
@@ -18,13 +17,7 @@ import { capacityKeys, invalidateWorkloadMutation } from "./queries"
 import { WorkloadHelp } from "./shared"
 import { Unavailability } from "./UnavailabilityPanel"
 
-export function MyWorkload({
-  orgId,
-  actions,
-}: {
-  orgId: string
-  actions: ReactNode
-}) {
+export function MyWorkload({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const { roles } = useOrg()
@@ -78,7 +71,6 @@ export function MyWorkload({
         {t("capacity.workload.myTitle")}
       </p>
       <TopbarActions>
-        {actions}
         <WorkloadHelp />
         {!isAdmin && (
           <SideDrawer
@@ -166,16 +158,13 @@ export function MyWorkload({
         isAdmin={isAdmin}
         onLeaveRegistered={(overWeeks) => setLeaveNotice(overWeeks)}
       />
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,68fr)_minmax(0,32fr)]">
-        <MyAssignments orgId={orgId} />
-        <MyWorkloadRequestHistory
-          requests={query.data.requests}
-          reviewerNames={reviewerNames}
-          pending={pending}
-          submitSuccess={submit.isSuccess}
-          submittedNames={submittedNames}
-        />
-      </div>
+      <MyWorkloadRequestHistory
+        requests={query.data.requests}
+        reviewerNames={reviewerNames}
+        pending={pending}
+        submitSuccess={submit.isSuccess}
+        submittedNames={submittedNames}
+      />
     </div>
   )
 }

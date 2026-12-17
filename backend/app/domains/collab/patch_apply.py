@@ -16,6 +16,7 @@ from app.domains.capacity.workload_weeks import set_week
 from app.domains.collab import models as cm
 from app.domains.collab.patch_codec import (
     PatchInvalid,
+    extract_patch_meta,
     non_committable_op_codes,
     parse_collab_uuid,
     require_employee_uuid,
@@ -50,10 +51,10 @@ def _grows(db: Session, m: Any, oid: UUID, gid: UUID, cond: Any) -> list[Any]:
     return list(db.exec(select(m).where(m.org_id == oid, m.goal_id == gid, cond)).all())
 
 
-def collect_touched_employee_ids(
-    session: Session, org_id: UUID, patch: sp.GraphPatch
-) -> set[UUID]:
-    """Collect directly and indirectly touched employee UUIDs for locking."""
+def extract_patch_refs(
+    patch: sp.GraphPatch,
+) -> tuple[set[UUID], set[UUID], set[UUID], set[UUID]]:
+    """Employee, work, commitment and relation ids a patch names (no DB access)."""
     eids: set[UUID] = set()
     wids, cids, rids = set[UUID](), set[UUID](), set[UUID]()
 
@@ -95,7 +96,19 @@ def collect_touched_employee_ids(
                 eids.add(require_employee_uuid(op.person_id))
             if op.work_id is not None and (wid := parse_collab_uuid(op.work_id)):
                 wids.add(wid)
+    return eids, wids, cids, rids
 
+
+def resolve_touched_employee_ids(
+    session: Session,
+    org_id: UUID,
+    eids: set[UUID],
+    wids: set[UUID],
+    cids: set[UUID],
+    rids: set[UUID],
+) -> set[UUID]:
+    """Add the employees behind the named works, commitments and relations."""
+    eids = set(eids)
     CC, CR = cm.CollabCommitment, cm.CollabRelation
     if wids or cids:
         cond = _or_in(CC.work_id, wids, CC.id, cids)
@@ -113,6 +126,13 @@ def collect_touched_employee_ids(
     return eids
 
 
+def collect_touched_employee_ids(
+    session: Session, org_id: UUID, patch: sp.GraphPatch
+) -> set[UUID]:
+    """Collect directly and indirectly touched employee UUIDs for locking."""
+    return resolve_touched_employee_ids(session, org_id, *extract_patch_refs(patch))
+
+
 def apply_patch_to_db(
     session: Session,
     org_id: UUID,
@@ -120,7 +140,7 @@ def apply_patch_to_db(
     patch_row: cm.CollabPatch,
     patch: sp.GraphPatch,
     now: datetime,
-) -> None:
+) -> dict[str, UUID]:
     """Persist all 10 GraphPatch primitives atomically inside caller tx."""
     _ok(
         goal.org_id == org_id and patch_row.org_id == org_id,
@@ -154,7 +174,7 @@ def apply_patch_to_db(
 
     def _work_id(raw: str) -> UUID:
         if (wid := _lookup(raw)) is None:
-            raise PatchInvalid(f"Unknown work node: {raw}")
+            raise PatchInvalid("Unknown work node")
         _req_works({wid})
         return wid
 
@@ -301,6 +321,42 @@ def apply_patch_to_db(
         for c in nc:
             _upsert_cmt(c)
 
+    meta = extract_patch_meta(patch_row.ops)
+    if isinstance(raw_ec := meta.get("expected_commitments"), list):
+        for ec in raw_ec:
+            if not isinstance(ec, Mapping):
+                continue
+            cid = _lookup(str(ec["commitment_id"]))
+            cmt = _by_id(session, CC, oid, cid) if cid is not None else None
+            _ok(
+                cmt is not None
+                and cmt.goal_id == gid
+                and cmt.status.value == ec["status"]
+                and cmt.start_date.isoformat() == ec["start_date"]
+                and cmt.end_date.isoformat() == ec["end_date"]
+                and cmt.allocation_percent == ec["allocation_percent"],
+                "Target commitment changed before approval",
+            )
+    if isinstance(raw_w_chk := meta.get("work_windows"), list):
+        for item in raw_w_chk:
+            if not isinstance(item, Mapping):
+                continue
+            if "expected_window_start" in item or "expected_window_end" in item:
+                work = _by_id(session, CW, oid, _work_id(str(item["work_id"])))
+                _ok(
+                    work is not None
+                    and (
+                        "expected_window_start" not in item
+                        or work.window_start.isoformat()
+                        == item["expected_window_start"]
+                    )
+                    and (
+                        "expected_window_end" not in item
+                        or work.window_end.isoformat() == item["expected_window_end"]
+                    ),
+                    "Target work window changed before approval",
+                )
+
     for op in patch.ops:
         if isinstance(op, sp.AddWork):
             _add_work(op.work)
@@ -326,7 +382,7 @@ def apply_patch_to_db(
             rid = _lookup(op.relation_id)
             rel = _by_id(session, CR, oid, rid) if rid is not None else None
             if rel is None:
-                raise PatchInvalid(f"Unknown relation edge: {op.relation_id}")
+                raise PatchInvalid("Unknown relation edge")
             _ok(rel.goal_id == gid, "Cross-goal relation removal is forbidden")
             session.delete(rel)
             session.flush()
@@ -336,7 +392,7 @@ def apply_patch_to_db(
             cid = _lookup(op.commitment_id)
             cmt = _by_id(session, CC, oid, cid) if cid is not None else None
             if cmt is None:
-                raise PatchInvalid(f"Unknown commitment edge: {op.commitment_id}")
+                raise PatchInvalid("Unknown commitment edge")
             _ok(cmt.goal_id == gid, "Cross-goal commitment removal is forbidden")
             cmt.status, cmt.closed_at = cm.CommitmentStatus.CANCELLED, eff_now
             cmt.source_patch_id = pid
@@ -346,12 +402,94 @@ def apply_patch_to_db(
             ok_rt = op.kind == "work_delay" and op.work_id and op.delay_days is not None
             _ok(
                 bool(ok_rt) and (op.delay_days or 0) >= 0,
-                f"Unsupported feedback operation: {op!r}",
+                f"Unsupported feedback operation: {op.kind}",
             )
             assert op.work_id is not None and op.delay_days is not None
             _shift(op.work_id, op.delay_days, op.shift_commitments)
         else:
-            raise PatchInvalid(f"Unsupported patch operation: {op!r}")
+            raise PatchInvalid("Unsupported patch operation")
+    if isinstance(raw_ts := meta.get("goal_target_start"), str):
+        ts = date.fromisoformat(raw_ts)
+        _ok(ts <= goal.target_end, "Goal target_start after target_end")
+        if ts < goal.target_start:
+            goal.target_start = ts
+            session.add(goal)
+    if isinstance(raw_te := meta.get("goal_target_end"), str):
+        te = date.fromisoformat(raw_te)
+        _ok(te >= goal.target_start, "Goal target_end before target_start")
+        # Never roll back a later committed goal deadline while approving an older patch.
+        if te > goal.target_end:
+            goal.target_end = te
+            session.add(goal)
+    if isinstance(raw_w := meta.get("work_windows"), list):
+        for item in raw_w:
+            if isinstance(item, Mapping):
+                work = _by_id(session, CW, oid, _work_id(str(item["work_id"])))
+                w_s, w_e = (
+                    date.fromisoformat(str(item["window_start"])),
+                    date.fromisoformat(str(item["window_end"])),
+                )
+                _ok(
+                    goal.target_start <= w_s <= w_e <= goal.target_end,
+                    "Invalid work date window",
+                )
+                work.window_start, work.window_end = w_s, w_e
+                session.add(work)
+    if isinstance(raw_aw := meta.get("add_works"), list):
+        for item in raw_aw:
+            if not isinstance(item, Mapping):
+                continue
+            wid = _resolve(str(item["id"]))
+            if _by_id(session, CW, oid, wid) is not None:
+                continue
+            w_s = date.fromisoformat(str(item["window_start"]))
+            w_e = date.fromisoformat(str(item["window_end"]))
+            _ok(
+                goal.target_start <= w_s <= w_e <= goal.target_end,
+                "Invalid work date window",
+            )
+            pid_r = item.get("parent_work_id")
+            p_id = _work_id(str(pid_r)) if pid_r is not None else None
+            if p_id is not None:
+                p_row = _by_id(session, CW, oid, p_id)
+                _ok(
+                    p_row.goal_id == gid
+                    and p_row.window_start <= w_s <= w_e <= p_row.window_end,
+                    "Invalid work date window",
+                )
+            raw_pct = item.get("allocation_percent")
+            session.add(
+                CW(
+                    id=wid,
+                    org_id=oid,
+                    goal_id=gid,
+                    title=str(item["title"]),
+                    deliverable="",
+                    parent_work_id=p_id,
+                    window_start=w_s,
+                    window_end=w_e,
+                    allocation_percent=raw_pct if isinstance(raw_pct, int) else 20,
+                    status=cm.WorkStatus.OPEN,
+                )
+            )
+    if isinstance(raw_c := meta.get("cancel_commitments"), list):
+        for ci in raw_c:
+            cid = _lookup(str(ci["commitment_id"] if isinstance(ci, Mapping) else ci))
+            cmt = _by_id(session, CC, oid, cid) if cid is not None else None
+            _ok(
+                cmt is not None and cmt.goal_id == gid,
+                "Invalid commitment cancellation",
+            )
+            assert cmt is not None
+            cmt.status, cmt.closed_at, cmt.source_patch_id = (
+                cm.CommitmentStatus.CANCELLED,
+                eff_now,
+                pid,
+            )
+            session.add(cmt)
+    if meta:
+        session.flush()
+    return id_map
 
 
 def confirm_manager_forecasts(

@@ -34,7 +34,9 @@ test("drafting settings and personal choice persist with role boundaries", async
   })
   await logInUser(employeePage, "employee.platform@demo.example.com", password)
   await expect(employeePage).toHaveURL("/assistant")
-  await employeePage.getByRole("link", { name: "组织", exact: true }).click()
+  await employeePage
+    .getByRole("link", { name: "我的能力画像", exact: true })
+    .click()
   const employeeProfileUrl = new URL(employeePage.url()).pathname
   await employeePage.goto("/settings")
   await employeePage
@@ -162,7 +164,7 @@ test("drafting settings and personal choice persist with role boundaries", async
       path: "test-results/auto-draft-preference.png",
       fullPage: true,
     })
-    await employeePage.getByRole("link", { name: "组织", exact: true }).click()
+    await expect(employeePage.getByTestId("enter-admin-space")).toHaveCount(0)
     await expect(
       employeePage.getByRole("link", { name: "审批规则", exact: true }),
     ).toHaveCount(0)

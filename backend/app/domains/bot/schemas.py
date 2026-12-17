@@ -12,7 +12,6 @@ from pydantic import (
 )
 
 from app.authz.principal import Principal
-from app.domains.capacity.demand_schemas import ProjectInput
 from app.domains.change_request.models import ItemDecision
 from app.domains.change_request.schemas import RequestReviewer, SubmitInput, ToolInput
 from app.domains.chat_runtime.schemas import (
@@ -36,9 +35,11 @@ from app.domains.chat_runtime.schemas import (
 from app.domains.chat_runtime.schemas import (
     UserMessage as UserMessage,
 )
+from app.domains.collab.queries import DisplacedProjectOut, SafeAlternativeOut
 from app.domains.profile.models import AssessmentStatus
 from app.domains.review.direct import DirectEditInput
 from app.domains.review.schemas import DecisionInput
+from app.i18n import tr
 
 
 class Projection(BaseModel):
@@ -184,18 +185,8 @@ class CapacityAction(ToolInput):
     card_id: UUID
 
 
-class ProjectDraftAction(ToolInput):
-    action: Literal["confirm_project_draft"]
-    card_id: UUID
-
-
 Action = (
-    RequestAction
-    | QuestionAction
-    | ReviewAction
-    | ProfileEditAction
-    | CapacityAction
-    | ProjectDraftAction
+    RequestAction | QuestionAction | ReviewAction | ProfileEditAction | CapacityAction
 )
 
 
@@ -203,16 +194,6 @@ class CardField(BaseModel):
     label: str
     value: str
     unclear: bool = False
-
-
-class ProjectDraftCard(BaseModel):
-    type: Literal["project_draft_card"] = "project_draft_card"
-    card_id: UUID = Field(default_factory=uuid4)
-    project: ProjectInput
-    fields: list[CardField]
-    actions: list[ProjectDraftAction] = Field(default_factory=list)
-    project_id: UUID | None = None
-    web_link: str | None = None
 
 
 class RulePlanFallback(BaseModel):
@@ -375,6 +356,97 @@ class QuestionCard(Question):
     actions: list[Literal["answer_question"]]
 
 
+class PlanDiffItem(BaseModel):
+    label: str
+    before: str
+    after: str
+    work_id: UUID | None = None
+    kind: Literal["project_title", "project_dates", "stage", "work", "summary"] = (
+        "summary"
+    )
+    change_type: Literal["added", "updated", "removed"] = "updated"
+    stage_title: str | None = None
+    before_stage_title: str | None = None
+    after_stage_title: str | None = None
+    before_title: str | None = None
+    after_title: str | None = None
+    before_window: str | None = None
+    after_window: str | None = None
+    before_stage_goal: str | None = None
+    after_stage_goal: str | None = None
+    before_assignee_state: Literal["assigned", "unassigned", "redacted"] | None = None
+    after_assignee_state: Literal["assigned", "unassigned", "redacted"] | None = None
+    before_assignee_name: str | None = None
+    after_assignee_name: str | None = None
+    before_mentor_name: str | None = None
+    after_mentor_name: str | None = None
+    before_allocation_percent: int | None = None
+    after_allocation_percent: int | None = None
+
+
+class PlanChangeCard(BaseModel):
+    type: Literal["plan_change_card"] = "plan_change_card"
+    card_id: UUID = Field(default_factory=uuid4)
+    goal_id: UUID
+    title: str
+    diffs: list[PlanDiffItem]
+    before_start_date: date | None = None
+    after_start_date: date | None = None
+    before_end_date: date | None = None
+    after_end_date: date | None = None
+    affected_people: list[str] = Field(default_factory=list)
+    consent_people: list[str] = Field(default_factory=list)
+    notice_only_people: list[str] = Field(default_factory=list)
+    candidate_ids: list[UUID] = Field(default_factory=list)
+    stuck_action: Literal["add_person", "delay_next_stage", "shift_week"] | None = None
+    change_kind: (
+        Literal["add_person", "replace_person", "remove_person", "delay_next_stage"]
+        | None
+    ) = None
+    replace_employee_ids: list[UUID] = Field(default_factory=list)
+    target_work_id: UUID | None = None
+    displaced_projects: list[DisplacedProjectOut] = Field(default_factory=list)
+    safe_alternatives: list[SafeAlternativeOut] = Field(default_factory=list)
+    # True when the read-only impact preview could not be computed (not "no risk").
+    impact_unverified: bool = False
+    status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
+    result: str | None = None
+    _plan_patch_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)
+
+
+class PlanCompareWorkDiff(BaseModel):
+    work_title: str
+    window_start: date
+    window_end: date
+    assignee_state: Literal["assigned", "unassigned", "redacted"]
+    assignee_name: str | None = None
+    mentor_name: str | None = None
+
+
+class PlanCompareOption(BaseModel):
+    key: Literal["fastest", "balanced", "mentoring"]
+    label: str
+    duration_days: int
+    peak_load_percent: int | None = None
+    mentor_pair_count: int = 0
+    unassigned_count: int = 0
+    summary: str
+    differences: list[str] = Field(default_factory=list)
+    work_diffs: list[PlanCompareWorkDiff] = Field(default_factory=list)
+
+
+class PlanCompareCard(BaseModel):
+    type: Literal["plan_compare_card"] = "plan_compare_card"
+    card_id: UUID = Field(default_factory=uuid4)
+    goal_id: UUID
+    title: str
+    options: list[PlanCompareOption]
+    selected_key: Literal["fastest", "balanced", "mentoring"] | None = None
+    status: Literal["pending", "confirmed", "cancelled", "stale"] = "pending"
+    result: str | None = None
+    _plan_patch_payload: dict[str, JsonValue] | None = PrivateAttr(default=None)
+
+
 Message = Annotated[
     TextMessage
     | PreviewCard
@@ -384,8 +456,9 @@ Message = Annotated[
     | ProfileEditCard
     | CapacityCard
     | FeasibilityCard
-    | ProjectDraftCard
-    | PlanCard,
+    | PlanCard
+    | PlanChangeCard
+    | PlanCompareCard,
     Field(discriminator="type"),
 ]
 
@@ -395,6 +468,32 @@ class TurnResponse(BaseModel):
     steps: list[ToolStep] = Field(default_factory=list)
     _principal: Principal | None = PrivateAttr(default=None)
     _scope: dict[str, JsonValue] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_retired_messages(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        raw_messages = value.get("messages")
+        if not isinstance(raw_messages, list):
+            return value
+        if not any(
+            isinstance(m, dict) and m.get("type") == "project_draft_card"
+            for m in raw_messages
+        ):
+            return value
+        coerced = [
+            {
+                "type": "text",
+                "text": tr(
+                    "该历史项目草稿卡片已归档停用，请前往「排期总览」继续操作。"
+                ),
+            }
+            if isinstance(m, dict) and m.get("type") == "project_draft_card"
+            else m
+            for m in raw_messages
+        ]
+        return {**value, "messages": coerced}
 
 
 class SessionMessage(BaseModel):

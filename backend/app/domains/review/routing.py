@@ -345,8 +345,8 @@ def reviewable_employees(
 
 def inbox_review_access(
     session: Session, principal: Principal, subject_employee_ids: Collection[UUID]
-) -> dict[UUID, tuple[bool, bool]]:
-    """Return (has primary reviewers, can decide) from one routing context."""
+) -> dict[UUID, tuple[bool, UUID | None]]:
+    """Return (has primary reviewers, represented reviewer user) from one routing context."""
     if not subject_employee_ids:
         return {}
     ctx = _load_org_review_context(session, principal.org_id)
@@ -355,7 +355,7 @@ def inbox_review_access(
     )
     reviewable = _reviewable_assignments(principal, ctx, assignments)
     return {
-        employee_id: (bool(reviewers), reviewable.get(employee_id) is not None)
+        employee_id: (bool(reviewers), reviewable.get(employee_id))
         for employee_id, (reviewers, _, _) in assignments.items()
     }
 

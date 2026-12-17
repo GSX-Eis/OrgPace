@@ -8,6 +8,7 @@ export const Route = createFileRoute("/_layout/admin/people/$employeeId")({
       to: "/employees/$employeeId",
       params,
       search: { tab: search.tab ?? "account" },
+      state: { migratedFrom: "/admin/people/$employeeId" },
       replace: true,
     })
   },

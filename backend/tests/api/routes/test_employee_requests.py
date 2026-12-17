@@ -13,6 +13,7 @@ from app.core.db import engine
 from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capability.service import get_schema, list_capabilities
+from app.domains.capacity.models import CapacityInboxLink, CapacityWorkloadRequest
 from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
@@ -32,7 +33,7 @@ from app.domains.evidence.models import (
     Visibility,
 )
 from app.domains.evidence.service import append_evidence
-from app.domains.inbox.models import InboxItem, InboxKind
+from app.domains.inbox.models import InboxItem, InboxKind, InboxTargetType
 from app.domains.org.models import Employee, OrgMembership
 from app.domains.profile.models import EvidenceRelation, ProfileVersion
 from app.models import User
@@ -202,6 +203,158 @@ def test_inbox_filters_before_paging_and_marks_only_matching_unread(
     assert all(row.read_at is None for row in excluded)
     assert all(row.done_at is None for row in pending)
     assert completed.done_at == now and notices[1].read_at == now
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "message"),
+    [
+        (InboxKind.CAPACITY, "reviews_workload", "合成待办"),
+        (InboxKind.CAPACITY, "collab_patch", "合成待办"),
+        (InboxKind.CAPACITY, None, "有负荷调整申请等你审批（合成）"),  # legacy row
+        (InboxKind.REVIEW_REQUESTED, None, "合成待办"),
+        (InboxKind.INITIAL_REVIEW, None, "合成待办"),
+        (InboxKind.QUESTION, None, "合成待办"),
+        (InboxKind.CAPACITY, None, "合成通知"),  # plain notice with a NULL target
+    ],
+)
+def test_read_all_notifications_only_nere2779(
+    minimal_demo, client, db, kind, target, message
+):  # noqa: ANN001, ANN202
+
+    url, employees, auth = minimal_demo
+    owner = employees["E02"]
+    item = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=kind,
+        target_type=target,
+        message=message,
+    )
+    db.add(item)
+    db.commit()
+    body = {"notifications_only": True}
+    assert (
+        client.post(
+            f"{url}/me/inbox/read-all", headers=auth["employee"], json=body
+        ).status_code
+        == 200
+    )
+    db.refresh(item)
+    assert (item.read_at is not None) is (message == "合成通知")
+    assert item.done_at is None
+
+
+def test_notifications_only_pages_in_database_nere2806(
+    minimal_demo: tuple, client: TestClient, db: Session
+) -> None:
+    url, employees, auth = minimal_demo
+    owner, now = employees["E02"], utc_now()
+    todos = [
+        InboxItem(
+            org_id=owner.org_id,
+            recipient_employee_id=owner.id,
+            kind=InboxKind.REVIEW_REQUESTED,
+            message=f"待审批 {index}",
+            created_at=now,
+        )
+        for index in range(20)
+    ]
+    notice = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=InboxKind.DECIDED,
+        message="已决定",
+        created_at=now - timedelta(days=1),
+    )
+    db.add_all([*todos, notice])
+    db.commit()
+    got = client.get(
+        f"{url}/me/inbox",
+        headers=auth["employee"],
+        params={"notifications_only": True, "skip": 0, "limit": 20},
+    ).json()
+    assert [row["id"] for row in got["data"]] == [str(notice.id)]
+    assert got["count"] == 1 and got["filtered_unread_count"] == 1
+    assert got["total_count"] == 21 and got["pending_count"] == 20
+
+
+@pytest.mark.parametrize(
+    "archived_message",
+    [
+        "有延期申请等你审批（历史）",
+        "延期申请已同意（历史）",
+        "You have an extension request awaiting approval (archived)",
+    ],
+)
+def test_workload_todo_vs_archived_extension_tracks_nere2806(
+    minimal_demo: tuple, client: TestClient, db: Session, archived_message: str
+) -> None:
+    url, employees, auth = minimal_demo
+    owner = employees["E02"]
+    request = CapacityWorkloadRequest(
+        org_id=owner.org_id,
+        employee_id=owner.id,
+        requested_percent=65,
+        reason="合成申请",
+    )
+    db.add(request)
+    db.flush()
+    rows = {
+        name: InboxItem(
+            org_id=owner.org_id,
+            recipient_employee_id=owner.id,
+            kind=InboxKind.CAPACITY,
+            target_type=InboxTargetType.REVIEWS_WORKLOAD,
+            message=message,
+        )
+        for name, message in (
+            ("live", "有负荷调整申请等你审批（合成）"),
+            ("archived", archived_message),
+        )
+    }
+    db.add_all(rows.values())
+    db.flush()
+    db.add(
+        CapacityInboxLink(
+            org_id=owner.org_id,
+            inbox_item_id=rows["live"].id,
+            workload_request_id=request.id,
+        )
+    )
+    db.commit()
+
+    def ids(**params: bool) -> set[str]:
+        got = client.get(f"{url}/me/inbox", headers=auth["employee"], params=params)
+        return {row["id"] for row in got.json()["data"]}
+
+    assert ids(pending_only=True) == {str(rows["live"].id)}
+    assert ids(notifications_only=True) == {str(rows["archived"].id)}
+
+
+def test_archived_extension_from_english_column_nere2806(
+    minimal_demo: tuple, client: TestClient, db: Session
+) -> None:
+    url, employees, auth = minimal_demo
+    owner = employees["E02"]
+    archived = InboxItem(
+        org_id=owner.org_id,
+        recipient_employee_id=owner.id,
+        kind=InboxKind.CAPACITY,
+        target_type=InboxTargetType.REVIEWS_WORKLOAD,
+        message="请前往网页处理。",
+        message_en="You have an extension request awaiting approval (archived)",
+    )
+    db.add(archived)
+    db.commit()
+
+    def page(**params: bool) -> dict:
+        got = client.get(f"{url}/me/inbox", headers=auth["employee"], params=params)
+        return got.json()
+
+    assert page(pending_only=True)["count"] == 0
+    notice = page(notifications_only=True)
+    assert (notice["count"], notice["filtered_unread_count"]) == (1, 1)
+    assert [row["id"] for row in notice["data"]] == [str(archived.id)]
 
 
 def test_draft_preview_submit_and_withdraw(
@@ -1259,3 +1412,29 @@ def test_resubmit_reuses_single_draft_and_blocks_duplicate_after_submit(
     recreated = create_clone(3)
     assert recreated["id"] != results[0]["id"]
     assert recreated["parent_request_id"] == str(mixed.id)
+
+
+def test_preview_request_uses_shared_row_lock(demo: tuple, db: Session) -> None:
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import ORMExecuteState
+
+    p = principal_for(db, demo[1]["E02"].org_id)
+    draft = employee.save_draft(
+        p, db, None, [ItemInput.model_validate(payload())], "web"
+    )
+    db.commit()
+    seen: list[str] = []
+
+    def track(state: ORMExecuteState) -> None:
+        if state.is_select:
+            sql = str(state.statement.compile(dialect=postgresql.dialect()))
+            if "FROM profile_change_request" in sql and "FOR SHARE" in sql:
+                seen.append(sql)
+
+    event.listen(db, "do_orm_execute", track)
+    try:
+        preview = employee.preview(p, db, draft.id)
+    finally:
+        event.remove(db, "do_orm_execute", track)
+    assert preview.revision == draft.revision == 1
+    assert seen

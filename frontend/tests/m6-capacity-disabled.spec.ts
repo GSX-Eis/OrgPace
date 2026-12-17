@@ -76,7 +76,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     const setEnabled = async (enabled: boolean) => {
       const response = await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled, requester_policy: "everyone" },
+        data: { enabled },
       })
       expect(response.ok(), await response.text()).toBeTruthy()
     }
@@ -112,6 +112,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       ).toBeLessThanOrEqual(375)
       await form.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
       await expect(summary).toContainText("已关闭")
+      await form.getByTestId("policy-write-gate-confirm").check()
       await form.getByRole("button", { name: "保存设置" }).click()
       await expect(summary).toContainText("已启用")
       failCollabRead = false
@@ -122,6 +123,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await page.getByRole("option", { name: /开放透明/ }).click()
       await collabForm.getByLabel("协作确认方式").click()
       await page.getByRole("option", { name: /员工本人直签/ }).click()
+      await collabForm.getByTestId("policy-write-gate-confirm").check()
       await collabForm.getByRole("button", { name: "保存协作策略" }).click()
       await expect(collabForm.getByRole("status")).toContainText(
         "协作策略已保存",
@@ -130,6 +132,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await expect(summary).toContainText("开放透明")
       await expect(summary).toContainText("员工本人直签")
       await form.getByLabel("员工默认建议分配上限（配额 %）").fill("75")
+      await form.getByTestId("policy-write-gate-confirm").check()
       await form.getByRole("button", { name: "保存设置" }).click()
       await expect(form.getByRole("status")).toContainText(
         "负荷与需求规则已保存",
@@ -152,7 +155,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       { token, orgId: admin.org_id },
     )
     await page.goto("/capacity")
-    const menu = page.getByRole("link", { name: "规划", exact: true })
+    const menu = page.getByRole("link", { name: "项目", exact: true })
     await expect(menu).toBeVisible()
     const adjustment = page.getByRole("dialog", { name: "申请调整" })
     const openAdjustment = async () => {
@@ -184,7 +187,7 @@ for (const trigger of ["focus", "operation", "query"] as const) {
       await openAdjustment()
     }
     if (trigger === "query")
-      await page.getByRole("link", { name: "设置", exact: true }).click()
+      await page.getByRole("link", { name: /^收件箱/ }).click()
     await setEnabled(false)
     if (trigger === "focus") {
       await page.evaluate(() =>
@@ -204,12 +207,14 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     await expect(adjustment).toHaveCount(0)
     if (trigger === "focus") await expect(menu).toHaveCount(0)
     await expect(page.getByRole("status")).toHaveText(
-      "规划与负荷功能未开启，如需使用请联系企业管理员。",
+      trigger === "query"
+        ? "规划与协作功能未开启，如需使用请联系企业管理员。"
+        : "规划与负荷功能未开启，如需使用请联系企业管理员。",
     )
     await expect(menu).toHaveCount(0)
     await expect(page.getByRole("alert")).toHaveCount(0)
     const collabLink = page.getByRole("link", {
-      name: "目标与协作",
+      name: "排期总览",
       exact: true,
     })
     if (trigger === "focus") {
@@ -225,9 +230,11 @@ for (const trigger of ["focus", "operation", "query"] as const) {
     )
     if (trigger === "focus") {
       await expect(collabLink).toBeVisible()
-      await expect(page).toHaveURL(/\/collab\?goal=g1&tab=approvals&patch=p1/)
+      await expect(page).toHaveURL(
+        /\/plan\/schedule\?goal=g1&tab=approvals&patch=p1/,
+      )
       await expect(
-        page.getByRole("heading", { name: "目标与协作", level: 1 }),
+        page.getByRole("heading", { name: "排期总览", level: 1 }),
       ).toBeVisible()
       await expect(
         page.locator(

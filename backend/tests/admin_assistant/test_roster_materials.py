@@ -178,7 +178,11 @@ def test_rehire_preserves_employee_profile_and_evidence(
     )
     text = row.items[0]["impact"]["text"]
     assert row.items[0]["impact"]["count"] == 1
+    assert "None" not in text
     assert "恢复在职 1 人" in text and "新增 1 人" not in text
+    assert "返聘乙（B）：恢复在职；" in text
+    assert "返聘乙（B）：恢复在职；恢复在职" not in text
+    assert "；恢复在职的 1 名员工账号仍然停用" in text
     assert "员工详情" in text and "员工与账号" not in text
     assert employees(db, tenant)["B"].employment_status == EmploymentStatus.INACTIVE
     assert c.apply(db, p, row.id, row.revision).status == "applied"
@@ -577,3 +581,156 @@ def test_retired_uploads_and_bounded_history(
 
     with pytest.raises(ValidationError):
         RequestFile(kind="roster")
+
+
+@pytest.mark.parametrize(
+    ("row_number", "column", "locale", "expected"),
+    [
+        (None, None, "zh-CN", "；恢复账号提示"),
+        (None, "邮箱", "zh-CN", "；邮箱：恢复账号提示"),
+        (4, None, "zh-CN", "；第 4 行：恢复账号提示"),
+        (4, "邮箱", "zh-CN", "；第 4 行 邮箱：恢复账号提示"),
+        (None, None, "en", "; 恢复账号提示"),
+        (None, "邮箱", "en", "; Email: 恢复账号提示"),
+        (4, None, "en", "; Row 4: 恢复账号提示"),
+        (4, "邮箱", "en", "; Row 4 Email: 恢复账号提示"),
+    ],
+)
+def test_impact_formats_issues_and_deduplicates_labels(
+    monkeypatch: pytest.MonkeyPatch,
+    row_number: int | None,
+    column: str | None,
+    locale: str,
+    expected: str,
+) -> None:
+    from app.domains.admin_assistant import roster_materials
+    from app.domains.org.roster.schemas import (
+        EmployeeChange,
+        FieldChange,
+        ParsedRoster,
+        RosterImportPreview,
+        RosterIssue,
+        RosterRow,
+    )
+    from app.i18n import use_locale
+
+    eid, cid = uuid4(), uuid4()
+    parsed = ParsedRoster(
+        rows=[
+            RosterRow(
+                row_number=2,
+                employee_code="B",
+                display_name="返聘乙",
+                department_path=("运营",),
+                title="顾问",
+                manager_code="C",
+                email="b@example.com",
+            )
+        ],
+        column_mapping={"工号": "工号", "姓名": "姓名", "部门": "部门", "邮箱": "邮箱"},
+    )
+    title_change = FieldChange(field="title", before="专员", after="高级")
+    dept_change = FieldChange(field="department", before="A", after="B")
+    preview = RosterImportPreview(
+        id=uuid4(),
+        base_revision=1,
+        column_mapping=parsed.column_mapping,
+        summary={"reactivated": 1},
+        changes=[
+            EmployeeChange(
+                kind="updated",
+                employee_id=eid,
+                employee_code="B",
+                display_name="返聘乙",
+                row_number=2,
+                fields=[title_change],
+            ),
+            EmployeeChange(
+                kind="transferred",
+                employee_id=eid,
+                employee_code="B",
+                display_name="返聘乙",
+                row_number=2,
+                fields=[dept_change],
+            ),
+            EmployeeChange(
+                kind="reactivated",
+                employee_id=eid,
+                employee_code="B",
+                display_name="返聘乙",
+                row_number=2,
+            ),
+            EmployeeChange(
+                kind="updated",
+                employee_id=cid,
+                employee_code="C",
+                display_name="调整丙",
+                row_number=3,
+                fields=[title_change],
+            ),
+            EmployeeChange(
+                kind="updated",
+                employee_id=cid,
+                employee_code="C",
+                display_name="调整丙",
+                row_number=3,
+                fields=[title_change],
+            ),
+            EmployeeChange(
+                kind="transferred",
+                employee_id=cid,
+                employee_code="C",
+                display_name="调整丙",
+                row_number=3,
+                fields=[dept_change],
+            ),
+        ],
+        departments=[],
+        created_departments=[],
+        unused_departments=[],
+        warnings=[],
+        blockers=[],
+        active_count=2,
+        requires_mass_deactivation_confirm=False,
+        issues=[
+            RosterIssue(
+                severity="warning",
+                row_number=row_number,
+                column=column,
+                message="恢复账号提示",
+            )
+        ],
+        can_apply=True,
+    )
+    payload = roster_materials.MaterialArgs.model_validate(
+        args(
+            [
+                {
+                    "action": "onboard",
+                    "employee_code": "B",
+                    "display_name": "返聘乙",
+                    "department": "运营",
+                    "email": "b@example.com",
+                }
+            ]
+        )
+    )
+    monkeypatch.setattr(roster_materials, "prepare", lambda *_a: parsed)
+    monkeypatch.setattr(
+        roster_materials.service, "create_import", lambda *_a, **_kw: preview
+    )
+    monkeypatch.setattr(roster_materials, "rehire_notices", lambda *_a: [])
+    p = type("P", (), {"org_id": uuid4(), "user_id": uuid4(), "is_org_admin": True})()
+    with use_locale("en" if locale == "en" else "zh-CN"):
+        text = roster_materials.impact(None, p, payload).model_dump()["text"]  # type: ignore[arg-type]
+    assert "None" not in text and text.endswith(expected)
+    if locale == "zh-CN":
+        assert (
+            f"返聘乙（B）：恢复在职；调整丙（C）：职位：专员 → 高级；部门：A → B{expected}"
+            in text
+        )
+    else:
+        assert (
+            f"返聘乙 (B): Reactivate; 调整丙 (C): Title: 专员 -> 高级; Department: A -> B{expected}"
+            in text
+        )

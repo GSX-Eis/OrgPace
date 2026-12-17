@@ -15,13 +15,14 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 from pwdlib.hashers.bcrypt import BcryptHasher
 from sqlalchemy import Engine, delete, inspect
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core import security
 from app.core.config import settings
 from app.core.db import engine, init_db
 from app.core.security import create_access_token
 from app.domains.account.models import LoginAttempt
+from app.domains.audit.models import AuditEvent
 from app.domains.org.models import Employee, Organization, OrgMembership
 from app.main import app
 from app.models import User
@@ -251,6 +252,10 @@ def _demo_snapshot(
         .order_by(*inspect(model).primary_key)
         for model in ORG_MODELS
     }
+    # Admin profile reads append this view log by design; it is not seed drift.
+    queries[str(AuditEvent.__tablename__)] = queries[
+        str(AuditEvent.__tablename__)
+    ].where(col(AuditEvent.action) != "profile.cross_department_viewed")
     queries["organization"] = (
         select(Organization)
         .where(Organization.id.in_(org_ids))

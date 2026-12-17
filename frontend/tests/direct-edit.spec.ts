@@ -245,11 +245,16 @@ isolated(
     await expect(dialog).toContainText("修改尚未保存，确定放弃吗？")
     await dialog.getByRole("button", { name: "继续编辑", exact: true }).click()
     await expect(input).toHaveValue("尚未保存的合成陈述")
+    // The mobile nav lives in a closed drawer; open it, then follow its link.
     await page.evaluate(() =>
       document
-        .querySelector<HTMLAnchorElement>('a[href="/assistant"]')
+        .querySelector<HTMLButtonElement>('button[aria-label="打开空间导航"]')
         ?.click(),
     )
+    await page
+      .getByRole("dialog", { name: "空间导航", exact: true })
+      .getByRole("link", { name: "AI 助手", exact: true })
+      .evaluate((link: HTMLAnchorElement) => link.click())
     await expect(dialog).toContainText("修改尚未保存，确定放弃吗？")
     await dialog.getByRole("button", { name: "继续编辑", exact: true }).click()
     await expect(input).toHaveValue("尚未保存的合成陈述")
@@ -493,7 +498,7 @@ for (const role of ["manager", "admin"] as const) {
         ).toHaveCount(0)
         await page.goto(`/employees/${company.outsider.id}`)
         await expect(page.getByRole("alert")).toContainText(
-          "未找到该员工或你没有权限查看",
+          "部门隔离 · 无查看权限",
         )
       }
       await logOutUser(page)

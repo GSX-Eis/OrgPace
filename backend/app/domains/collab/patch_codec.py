@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime
 from typing import Any, NoReturn, cast
@@ -113,37 +113,47 @@ def _require_mapping(
     missing = req - keys
     extra = keys - req - opt
     if missing or extra:
-        _fail(f"Invalid patch fields missing={sorted(missing)} extra={sorted(extra)}")
+        parts = ["Invalid patch fields"]
+        if missing:
+            parts.append(f"missing={sorted(missing)}")
+        if extra:
+            parts.append(f"extra_count={len(extra)} allowed={sorted(req | opt)}")
+        _fail(" ".join(parts))
     return mapping
 
 
 def _require_str(value: object, *, min_len: int = 1) -> str:
     if not isinstance(value, str) or len(value) < min_len:
-        _fail(f"Invalid string field: {value!r}")
+        _fail(f"Invalid string field (min_len={min_len})")
     return value
 
 
 def _require_int(value: object) -> int:
     if type(value) is not int:
-        _fail(f"Invalid integer field: {value!r}")
+        _fail("Invalid integer field")
     return value
 
 
 def _require_bool(value: object) -> bool:
     if type(value) is not bool:
-        _fail(f"Invalid boolean field: {value!r}")
+        _fail("Invalid boolean field")
     return value
 
 
 def _require_date(value: object) -> date:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value
-    if isinstance(value, str):
+    if (
+        isinstance(value, str)
+        and len(value) == 10
+        and value[4] == "-"
+        and value[7] == "-"
+    ):
         try:
             return date.fromisoformat(value)
         except ValueError as exc:
-            raise PatchInvalid(f"Invalid ISO date format: {value!r}") from exc
-    _fail(f"Invalid date field: {value!r}")
+            raise PatchInvalid("Invalid ISO date format (expected YYYY-MM-DD)") from exc
+    _fail("Invalid date field (expected YYYY-MM-DD)")
 
 
 def _require_list(value: object) -> list[object]:
@@ -169,15 +179,15 @@ def _decode_work(raw: object) -> st.WorkNode:
     )
     work_kind = _require_str(m.get("work_kind", "execution"))
     if work_kind not in _WORK_KINDS:
-        _fail(f"Invalid work_kind: {work_kind}")
+        _fail(f"Invalid work_kind; allowed={sorted(_WORK_KINDS)}")
     parent_work_id = m.get("parent_work_id")
     raw_alloc = m.get("allocation_percent")
     alloc = _require_int(raw_alloc) if raw_alloc is not None else None
     if alloc is not None and not (1 <= alloc <= 100):
-        _fail(f"Work allocation_percent must be between 1 and 100: {alloc}")
+        _fail("Work allocation_percent must be between 1 and 100")
     headcount = _require_int(m.get("headcount", 1))
     if headcount < 1:
-        _fail(f"Work headcount must be >= 1: {headcount}")
+        _fail("Work headcount must be >= 1")
     return st.WorkNode(
         work_id=_require_str(m["work_id"]),
         goal_id=_require_str(m["goal_id"]),
@@ -200,7 +210,9 @@ def _decode_relation(raw: object) -> st.RelationEdge:
     rel_type = _require_str(m["relation_type"])
     kind = _require_str(m["kind"])
     if rel_type not in _REL_TYPES or kind not in _REL_KINDS:
-        _fail(f"Invalid relation type/kind: {rel_type}/{kind}")
+        _fail(
+            f"Invalid relation_type/kind; relation_type={sorted(_REL_TYPES)} kind={sorted(_REL_KINDS)}"
+        )
     work_id = m.get("work_id")
     try:
         return st.RelationEdge(
@@ -212,7 +224,13 @@ def _decode_relation(raw: object) -> st.RelationEdge:
             work_id=_require_str(work_id) if work_id is not None else None,
         )
     except ValueError as exc:
-        raise PatchInvalid(str(exc)) from exc
+        if rel_type == "work_dependency":
+            raise PatchInvalid(
+                "work_dependency requires kind in ['finish_to_start', 'start_to_start'] and work_id=null"
+            ) from exc
+        raise PatchInvalid(
+            "person_collaboration requires kind in ['co_create', 'mentor_review', 'handoff', 'parallel'] and non-empty work_id"
+        ) from exc
 
 
 def _decode_commitment(raw: object) -> st.CommitmentEdge:
@@ -310,7 +328,7 @@ def _decode_op(raw: object) -> sp.PatchOp:
         _require_mapping(m, frozenset({"op", "kind"}), _RT_OPT)
         kind = _require_str(m["kind"])
         if kind not in _FEEDBACK_KINDS:
-            _fail(f"Invalid feedback kind: {kind}")
+            _fail(f"Invalid feedback kind; allowed={sorted(_FEEDBACK_KINDS)}")
         person_id = m.get("person_id")
         work_id = m.get("work_id")
         week_start = m.get("week_start")
@@ -332,21 +350,167 @@ def _decode_op(raw: object) -> sp.PatchOp:
             delay_days=_require_int(delay_days) if delay_days is not None else None,
             shift_commitments=shift_c,
         )
-    _fail(f"Unknown patch op: {op}")
+    _fail(f"Unknown patch op; allowed={sorted(_OP_NAMES.values())}")
 
 
 def _to_json(value: object) -> JsonValue:
     if isinstance(value, date) and not isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, dict):
-        return {str(k): _to_json(val) for k, val in value.items()}
+        # ``is_hold`` is a runtime-only CommitmentEdge flag, never persisted in ops.
+        return {str(k): _to_json(val) for k, val in value.items() if k != "is_hold"}
     if isinstance(value, (list, tuple)):
         return [_to_json(item) for item in value]
     return cast(JsonValue, value)
 
 
+_PATCH_META_EXTRAS = (
+    "work_windows",
+    "goal_target_start",
+    "goal_target_end",
+    "add_works",
+    "cancel_commitments",
+    "expected_commitments",
+    "committed_diff",
+)
+_DIFF_SNAP_KEYS = frozenset({"start_date", "end_date", "allocation_percent"})
+_DIFF_ITEM_REQ = frozenset(
+    {
+        "commitment_id",
+        "employee_id",
+        "work_id",
+        "role_in_work",
+        "from_upsert",
+        "before",
+        "after",
+    }
+)
+_DIFF_ITEM_OPT = frozenset({"work_title"})
+
+
+def _validate_diff_snap(raw: object) -> None:
+    if raw is None:
+        return
+    sm = _require_mapping(raw, _DIFF_SNAP_KEYS)
+    if _require_date(sm["end_date"]) < _require_date(sm["start_date"]):
+        _fail("Invalid committed_diff date window")
+    if not 1 <= _require_int(sm["allocation_percent"]) <= 100:
+        _fail("Invalid committed_diff allocation_percent")
+
+
+def _snap_edge(c: st.CommitmentEdge) -> dict[str, JsonValue]:
+    return {
+        "start_date": c.start_date.isoformat(),
+        "end_date": c.end_date.isoformat(),
+        "allocation_percent": c.allocation_percent,
+    }
+
+
+def diff_commitment_maps(
+    before_map: Mapping[str, st.CommitmentEdge],
+    after_map: Mapping[str, st.CommitmentEdge],
+    upserted_ids: Collection[str],
+    work_titles: Mapping[str, str],
+) -> list[dict[str, JsonValue]]:
+    """Build zero-PII commitment diff entries from before/after commitment maps."""
+    up_set = set(upserted_ids)
+    out: list[dict[str, JsonValue]] = []
+    for cid in dict.fromkeys((*after_map, *before_map)):
+        bc, ac = before_map.get(cid), after_map.get(cid)
+        if bc == ac and cid not in up_set:
+            continue
+        ref = ac or bc
+        assert ref is not None
+        row: dict[str, JsonValue] = {
+            "commitment_id": cid,
+            "employee_id": ref.person_id,
+            "work_id": ref.work_id,
+            "role_in_work": ref.role_in_work,
+            "from_upsert": cid in up_set,
+            "before": _snap_edge(bc) if bc is not None else None,
+            "after": _snap_edge(ac) if ac is not None else None,
+        }
+        if title := work_titles.get(ref.work_id):
+            row["work_title"] = title
+        out.append(row)
+    return out
+
+
+def diff_patch_commitments(
+    before_graph: st.WorldGraph, gp: sp.GraphPatch
+) -> tuple[list[dict[str, JsonValue]], st.WorldGraph]:
+    """Apply gp via scheduling_core and return zero-PII commitment diffs plus after_graph."""
+    from dataclasses import replace
+
+    have_g = {gn.goal_id for gn in before_graph.goals}
+    extra_g: list[st.GoalNode] = []
+    for op in gp.ops:
+        ws = (
+            (op.work,)
+            if isinstance(op, sp.AddWork)
+            else (
+                op.new_works
+                if isinstance(op, sp.SplitWork)
+                else ((op.merged_work,) if isinstance(op, sp.MergeWorks) else ())
+            )
+        )
+        for w in ws:
+            if w.goal_id not in have_g:
+                have_g.add(w.goal_id)
+                extra_g.append(st.GoalNode(w.goal_id, "", w.window_start, w.window_end))
+    bg = replace(
+        before_graph,
+        goals=(*before_graph.goals, *extra_g) if extra_g else before_graph.goals,
+        commitments=tuple(
+            c for c in before_graph.commitments if "::hold::" not in c.commitment_id
+        ),
+        people=tuple(
+            replace(
+                person,
+                active_commitments=tuple(
+                    c
+                    for c in person.active_commitments
+                    if "::hold::" not in c.commitment_id
+                ),
+            )
+            if any("::hold::" in c.commitment_id for c in person.active_commitments)
+            else person
+            for person in before_graph.people
+        ),
+    )
+    after_graph = sp.apply_patch(bg, gp)
+    b_map = {c.commitment_id: c for c in bg.commitments}
+    a_map = {c.commitment_id: c for c in after_graph.commitments}
+    wt = {w.work_id: w.title for w in (*bg.works, *after_graph.works)}
+    upserted: set[str] = set()
+    for op in gp.ops:
+        if isinstance(op, sp.UpsertCommitment):
+            upserted.add(op.commitment.commitment_id)
+        elif isinstance(op, (sp.SplitWork, sp.MergeWorks)):
+            upserted.update(c.commitment_id for c in op.new_commitments)
+    return diff_commitment_maps(b_map, a_map, upserted, wt), after_graph
+
+
+def with_committed_diff(
+    raw_ops: Sequence[Mapping[str, JsonValue]],
+    diff: Sequence[Mapping[str, JsonValue]],
+) -> list[dict[str, JsonValue]]:
+    """Return a new JSONB ops list with patch_meta.committed_diff attached."""
+    ops_out = [dict(x) for x in raw_ops]
+    diff_val = cast(JsonValue, [dict(d) for d in diff])
+    if ops_out and ops_out[0].get("op") == "patch_meta":
+        ops_out[0] = {**ops_out[0], "committed_diff": diff_val}
+    else:
+        ops_out.insert(0, {"op": "patch_meta", "committed_diff": diff_val})
+    return ops_out
+
+
 def encode_patch(
-    patch: sp.GraphPatch, *, allow_elastic: bool = False
+    patch: sp.GraphPatch,
+    *,
+    allow_elastic: bool = False,
+    allow_unknown_workload: bool = False,
+    extra_meta: Mapping[str, JsonValue] | None = None,
 ) -> list[dict[str, JsonValue]]:
     """Validate and deterministically encode a GraphPatch into JSONB ops."""
     if not isinstance(patch, sp.GraphPatch):
@@ -355,13 +519,25 @@ def encode_patch(
         _fail(f"Invalid patch note field: {patch.note!r}")
     if type(allow_elastic) is not bool:
         _fail(f"Invalid allow_elastic flag: {allow_elastic!r}")
+    if type(allow_unknown_workload) is not bool:
+        _fail(f"Invalid allow_unknown_workload flag: {allow_unknown_workload!r}")
+    extras: dict[str, JsonValue] = {}
+    if extra_meta:
+        for k, v in extra_meta.items():
+            if k not in _PATCH_META_EXTRAS:
+                _fail(f"Unsupported patch_meta key: {k}")
+            if v:
+                extras[k] = v
     encoded: list[dict[str, JsonValue]] = []
-    if patch.note or allow_elastic:
+    if patch.note or allow_elastic or allow_unknown_workload or extras:
         meta: dict[str, JsonValue] = {"op": "patch_meta"}
         if patch.note:
             meta["note"] = patch.note
         if allow_elastic:
             meta["allow_elastic"] = True
+        if allow_unknown_workload:
+            meta["allow_unknown_workload"] = True
+        meta.update(extras)
         encoded.append(meta)
     for op in patch.ops:
         name = _OP_NAMES.get(type(op))
@@ -380,19 +556,129 @@ def decode_patch(raw_ops: object) -> sp.GraphPatch:
     start = 0
     if items and isinstance(items[0], Mapping) and items[0].get("op") == "patch_meta":
         meta = _require_mapping(
-            items[0], frozenset({"op"}), frozenset({"note", "allow_elastic"})
+            items[0],
+            frozenset({"op"}),
+            frozenset(
+                {"note", "allow_elastic", "allow_unknown_workload", *_PATCH_META_EXTRAS}
+            ),
         )
-        if "note" not in meta and "allow_elastic" not in meta:
+        if len(meta) == 1:
             _fail("patch_meta requires note or allow_elastic")
         if "note" in meta:
             note = _require_str(meta["note"], min_len=0)
-        if "allow_elastic" in meta:
-            _require_bool(meta["allow_elastic"])
+        for bk in ("allow_elastic", "allow_unknown_workload"):
+            if bk in meta:
+                _require_bool(meta[bk])
+        for gk in ("goal_target_start", "goal_target_end"):
+            if gk in meta:
+                _require_date(meta[gk])
+        for aw in _require_list(meta["add_works"]) if "add_works" in meta else ():
+            awm = _require_mapping(
+                aw,
+                frozenset({"id", "title", "window_start", "window_end"}),
+                frozenset({"parent_work_id", "allocation_percent"}),
+            )
+            _require_str(awm["title"], min_len=1)
+            pwid_aw = awm.get("parent_work_id")
+            if (
+                parse_collab_uuid(_require_str(awm["id"])) is None
+                or (
+                    pwid_aw is not None
+                    and parse_collab_uuid(_require_str(pwid_aw)) is None
+                )
+                or _require_date(awm["window_end"]) < _require_date(awm["window_start"])
+            ):
+                _fail("Invalid add_works entry")
+            if "allocation_percent" in awm and awm["allocation_percent"] is not None:
+                if not 1 <= _require_int(awm["allocation_percent"]) <= 100:
+                    _fail("Invalid add_works allocation_percent")
+        for w in _require_list(meta["work_windows"]) if "work_windows" in meta else ():
+            wm = _require_mapping(
+                w,
+                frozenset({"work_id", "window_start", "window_end"}),
+                frozenset({"expected_window_start", "expected_window_end"}),
+            )
+            if parse_collab_uuid(_require_str(wm["work_id"])) is None or _require_date(
+                wm["window_end"]
+            ) < _require_date(wm["window_start"]):
+                _fail("Invalid work_windows entry")
+            for ek in ("expected_window_start", "expected_window_end"):
+                if ek in wm:
+                    _require_date(wm[ek])
+        for ec in (
+            _require_list(meta["expected_commitments"])
+            if "expected_commitments" in meta
+            else ()
+        ):
+            em_i = _require_mapping(
+                ec,
+                frozenset(
+                    {
+                        "commitment_id",
+                        "status",
+                        "start_date",
+                        "end_date",
+                        "allocation_percent",
+                    }
+                ),
+            )
+            if parse_collab_uuid(_require_str(em_i["commitment_id"])) is None:
+                _fail("Invalid expected_commitments commitment_id")
+            _require_str(em_i["status"], min_len=1)
+            _require_date(em_i["start_date"])
+            _require_date(em_i["end_date"])
+            if not 1 <= _require_int(em_i["allocation_percent"]) <= 100:
+                _fail("Invalid expected_commitments allocation_percent")
+        for c in (
+            _require_list(meta["cancel_commitments"])
+            if "cancel_commitments" in meta
+            else ()
+        ):
+            cv = (
+                _require_mapping(
+                    c,
+                    frozenset({"commitment_id"}),
+                    frozenset({"employee_id", "work_title"}),
+                )["commitment_id"]
+                if isinstance(c, Mapping)
+                else c
+            )
+            if parse_collab_uuid(_require_str(cv)) is None:
+                _fail("Invalid cancel_commitments commitment_id")
+        for cd in (
+            _require_list(meta["committed_diff"]) if "committed_diff" in meta else ()
+        ):
+            cdm = _require_mapping(cd, _DIFF_ITEM_REQ, _DIFF_ITEM_OPT)
+            _require_str(cdm["commitment_id"], min_len=1)
+            if parse_collab_uuid(_require_str(cdm["employee_id"])) is None:
+                _fail("Invalid committed_diff employee_id")
+            _require_str(cdm["work_id"], min_len=1)
+            _require_str(cdm["role_in_work"], min_len=1)
+            _require_bool(cdm["from_upsert"])
+            if "work_title" in cdm and cdm["work_title"] is not None:
+                _require_str(cdm["work_title"], min_len=0)
+            _validate_diff_snap(cdm["before"])
+            _validate_diff_snap(cdm["after"])
         start = 1
-    return sp.GraphPatch(
-        ops=tuple(_decode_op(item) for item in items[start:]),
-        note=note,
-    )
+    decoded: list[sp.PatchOp] = []
+    for idx, item in enumerate(items[start:], start=start):
+        if isinstance(item, Mapping) and item.get("op") == "patch_meta":
+            raise PatchInvalid(
+                f"ops[{idx}](patch_meta): patch_meta is only allowed once as the first item (ops[0])"
+            )
+        try:
+            decoded.append(_decode_op(item))
+        except PatchInvalid as exc:
+            op_name = (
+                raw_op
+                if isinstance(item, Mapping)
+                and isinstance(raw_op := item.get("op"), str)
+                and raw_op in _OP_NAMES.values()
+                else None
+            )
+            prefix = f"ops[{idx}]({op_name})" if op_name else f"ops[{idx}]"
+            raise PatchInvalid(f"{prefix}: {exc.detail}") from None
+    return sp.GraphPatch(ops=tuple(decoded), note=note)
 
 
 def extract_allow_elastic(raw_ops: object) -> bool:
@@ -407,10 +693,35 @@ def extract_allow_elastic(raw_ops: object) -> bool:
     return False
 
 
+def extract_allow_unknown_workload(raw_ops: object) -> bool:
+    """Read persisted allow_unknown_workload flag from raw JSONB ops."""
+    if (
+        isinstance(raw_ops, Sequence)
+        and not isinstance(raw_ops, (str, bytes))
+        and raw_ops
+    ):
+        if isinstance(m := raw_ops[0], Mapping) and m.get("op") == "patch_meta":
+            return m.get("allow_unknown_workload") is True
+    return False
+
+
+def extract_patch_meta(raw_ops: object) -> dict[str, JsonValue]:
+    """Read optional patch_meta header mapping from raw JSONB ops."""
+    if (
+        isinstance(raw_ops, Sequence)
+        and not isinstance(raw_ops, (str, bytes))
+        and raw_ops
+        and isinstance(m := raw_ops[0], Mapping)
+        and m.get("op") == "patch_meta"
+    ):
+        return {str(k): cast(JsonValue, v) for k, v in m.items()}
+    return {}
+
+
 def parse_collab_uuid(raw: str) -> UUID | None:
     """Parse a collab UUID while hard-rejecting synthetic ``::hold::`` edge IDs."""
     if "::hold::" in raw:
-        _fail(f"Synthetic hold ID is forbidden here: {raw}")
+        _fail("Synthetic hold ID is forbidden here")
     try:
         return UUID(raw)
     except ValueError:
@@ -421,13 +732,14 @@ def require_employee_uuid(raw: str) -> UUID:
     """Parse a required employee UUID, rejecting non-UUIDs and ``::hold::`` IDs."""
     parsed = parse_collab_uuid(raw)
     if parsed is None:
-        _fail(f"Invalid employee UUID: {raw!r}")
+        _fail("Invalid employee UUID")
     return parsed
 
 
-def validate_patch_scope(goal_id: UUID, patch: sp.GraphPatch) -> None:
+def validate_patch_scope(goal_id: UUID | None, patch: sp.GraphPatch) -> None:
     """Enforce single-goal ownership and reject synthetic ``::hold::`` IDs across patch ops."""
-    expected_goal = str(goal_id)
+    expected = str(goal_id) if goal_id is not None else None
+    seen: set[str] = set()
     for op in patch.ops:
         works = (
             (op.work,)
@@ -438,8 +750,10 @@ def validate_patch_scope(goal_id: UUID, patch: sp.GraphPatch) -> None:
             if isinstance(op, sp.MergeWorks)
             else ()
         )
-        if any(w.goal_id != expected_goal for w in works):
-            _fail("Patch work node must belong to target goal")
+        for w in works:
+            seen.add(w.goal_id)
+            if (expected is not None and w.goal_id != expected) or len(seen) > 1:
+                _fail("Patch work node must belong to target goal")
         if isinstance(op, sp.UpsertCommitment):
             parse_collab_uuid(op.commitment.commitment_id)
         elif isinstance(op, sp.RemoveCommitment):

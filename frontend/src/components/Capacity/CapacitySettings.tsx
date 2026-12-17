@@ -7,8 +7,13 @@ import {
   CollabService,
   type CollabSettingsInput,
 } from "@/client"
+import {
+  EnterprisePolicyWriteGate,
+  type PolicyDiffRow,
+  usePolicyGate,
+} from "@/components/Admin/EnterprisePolicyWriteGate"
 import { RulesLayout } from "@/components/Admin/RulesLayout"
-import { HelpTip, SectionCard } from "@/components/Common/WorkbenchPrimitives"
+import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
@@ -42,10 +47,11 @@ function SettingsForm({ orgId }: { orgId: string }) {
       (await CollabService.getCollabSettings({ path: { org_id: orgId } })).data,
     retry: false,
   })
-  const [changes, setChanges] = useState<CapacitySettingsInput | null>(null)
+  const capGate = usePolicyGate<CapacitySettingsInput>(orgId)
+  const { changes, setChanges } = capGate
   const [capInput, setCapInput] = useState<string | null>(null)
-  const [collabChanges, setCollabChanges] =
-    useState<CollabSettingsInput | null>(null)
+  const collabGate = usePolicyGate<CollabSettingsInput>(orgId)
+  const { changes: collabChanges, setChanges: setCollabChanges } = collabGate
   const save = useMutation({
     mutationFn: (body: CapacitySettingsInput) =>
       CapacityService.putCapacitySettings({ path: { org_id: orgId }, body }),
@@ -53,6 +59,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
       client.setQueryData(capacityKeys.settings(orgId), data)
       client.removeQueries({ queryKey: capacityKeys.all(orgId) })
       client.invalidateQueries({ queryKey: ["collab", orgId] })
+      client.invalidateQueries({ queryKey: ["audit", orgId] })
       setChanges(null)
       setCapInput(null)
     },
@@ -63,6 +70,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
     onSuccess: ({ data }) => {
       client.setQueryData(collabSettingsKey, data)
       client.invalidateQueries({ queryKey: ["collab", orgId] })
+      client.invalidateQueries({ queryKey: ["audit", orgId] })
       setCollabChanges(null)
     },
   })
@@ -103,6 +111,42 @@ function SettingsForm({ orgId }: { orgId: string }) {
     Number.isInteger(parsedCap) &&
     parsedCap >= 50 &&
     parsedCap <= 100
+  const capacityRows: PolicyDiffRow[] = changes
+    ? [
+        [
+          t("capacity.settings.featureLabel"),
+          t(
+            settings.data.enabled
+              ? "capacity.settings.enabled"
+              : "capacity.settings.disabled",
+          ),
+          t(
+            current.enabled
+              ? "capacity.settings.enabled"
+              : "capacity.settings.disabled",
+          ),
+        ],
+        [
+          t("capacity.settings.defaultCapLabel"),
+          formatCapacityPercent(savedCap),
+          formatCapacityPercent(current.default_allocation_cap_percent ?? 70),
+        ],
+      ]
+    : []
+  const collabRows: PolicyDiffRow[] = collabChanges
+    ? [
+        [
+          t("collab.settings.visibilityLabel"),
+          modeText(savedVisibility, ...visOptions),
+          modeText(currentCollab.visibility_mode, ...visOptions),
+        ],
+        [
+          t("collab.settings.approvalLabel"),
+          modeText(savedApproval, ...appOptions),
+          modeText(currentCollab.approval_mode, ...appOptions),
+        ],
+      ]
+    : []
   return (
     <RulesLayout
       summary={[
@@ -111,12 +155,6 @@ function SettingsForm({ orgId }: { orgId: string }) {
           settings.data.enabled
             ? t("capacity.settings.enabled")
             : t("capacity.settings.disabled"),
-        ],
-        [
-          t("capacity.settings.requesterPolicyLabel"),
-          settings.data.requester_policy === "managers"
-            ? t("capacity.settings.managersOnly")
-            : t("capacity.settings.everyone"),
         ],
         [
           t("capacity.settings.quotaLabel"),
@@ -146,20 +184,15 @@ function SettingsForm({ orgId }: { orgId: string }) {
       }
     >
       <SectionCard className="space-y-3 p-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold">
-            {t("capacity.settings.cardTitle")}
-          </h2>
-          <HelpTip
-            label={t("capacity.settings.helpLabel")}
-            content={t("capacity.settings.helpContent")}
-          />
-        </div>
+        <h2 className="text-sm font-semibold">
+          {t("capacity.settings.cardTitle")}
+        </h2>
         <form
           aria-label={t("capacity.settings.formAria")}
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault()
+            if (!capGate.canSubmit || !validCap) return
             save.mutate(current)
           }}
         >
@@ -174,37 +207,6 @@ function SettingsForm({ orgId }: { orgId: string }) {
               />
               {t("capacity.settings.enableCheckbox")}
             </label>
-            <div className="space-y-2">
-              <Label htmlFor="requester-policy">
-                {t("capacity.settings.whoCanRequest")}
-              </Label>
-              <Select
-                value={current.requester_policy}
-                onValueChange={(value) =>
-                  setChanges({
-                    ...current,
-                    requester_policy:
-                      value === "managers" ? "managers" : "everyone",
-                  })
-                }
-              >
-                <SelectTrigger
-                  id="requester-policy"
-                  size="sm"
-                  className="w-full sm:max-w-xs"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="everyone">
-                    {t("capacity.settings.everyone")}
-                  </SelectItem>
-                  <SelectItem value="managers">
-                    {t("capacity.settings.managersOnly")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
             <div className="space-y-2">
               <Label htmlFor="default-allocation-cap">
                 {t("capacity.settings.defaultCapLabel")}
@@ -239,7 +241,16 @@ function SettingsForm({ orgId }: { orgId: string }) {
               </p>
             </div>
             <SetupError error={save.error} />
-            <Button size="sm" type="submit" disabled={!changes || !validCap}>
+            <EnterprisePolicyWriteGate
+              gate={capGate}
+              rows={capacityRows}
+              disabled={save.isPending}
+            />
+            <Button
+              size="sm"
+              type="submit"
+              disabled={!capGate.canSubmit || !validCap}
+            >
               {save.isPending
                 ? t("capacity.common.saving")
                 : t("capacity.settings.saveBtn")}
@@ -254,6 +265,7 @@ function SettingsForm({ orgId }: { orgId: string }) {
           className="space-y-3 border-surface-border border-t pt-3"
           onSubmit={(event) => {
             event.preventDefault()
+            if (!collabGate.canSubmit) return
             saveCollab.mutate(currentCollab)
           }}
         >
@@ -320,10 +332,15 @@ function SettingsForm({ orgId }: { orgId: string }) {
               </div>
             ))}
             <SetupError error={collabSettings.error || saveCollab.error} />
+            <EnterprisePolicyWriteGate
+              gate={collabGate}
+              rows={collabRows}
+              disabled={saveCollab.isPending}
+            />
             <Button
               size="sm"
               type="submit"
-              disabled={!collabChanges || saveCollab.isPending}
+              disabled={!collabGate.canSubmit || saveCollab.isPending}
             >
               {saveCollab.isPending
                 ? t("capacity.common.saving")

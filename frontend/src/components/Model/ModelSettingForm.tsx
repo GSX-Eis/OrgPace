@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModelSettingService, type ModelSettingUpdateWritable } from "@/client"
 import { DraftField } from "@/components/AdminAssistant/DraftField"
@@ -26,7 +26,13 @@ const qwenUrls = [
   ["https://dashscope-us.aliyuncs.com/compatible-mode/v1", "us"],
 ] as const
 
-export function ModelSettingForm({ orgId }: { orgId: string }) {
+export function ModelSettingForm({
+  orgId,
+  showTestLatency = false,
+}: {
+  orgId: string
+  showTestLatency?: boolean
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const path = { org_id: orgId }
@@ -35,11 +41,35 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
   )
   const [apiKey, setApiKey] = useState("")
   const [clearKey, setClearKey] = useState(false)
+  const testRunId = useRef(0)
+  const testErrorRun = useRef(0)
   const settings = useQuery({
     queryKey: ["model-setting", orgId],
     queryFn: async () =>
       (await ModelSettingService.settingGetModelSetting({ path })).data,
   })
+  const test = useMutation({
+    mutationFn: async () => {
+      const run = ++testRunId.current
+      const started = performance.now()
+      try {
+        const res = await ModelSettingService.settingTestModelSetting({ path })
+        return {
+          res,
+          run,
+          latencyMs: Math.max(1, Math.round(performance.now() - started)),
+        }
+      } catch (error) {
+        if (run === testRunId.current) testErrorRun.current = run
+        throw error
+      }
+    },
+  })
+  const resetTest = test.reset
+  const clearTest = useCallback(() => {
+    testRunId.current += 1
+    resetTest()
+  }, [resetTest])
   const save = useMutation({
     mutationFn: (body: ModelSettingUpdateWritable) =>
       ModelSettingService.settingPutModelSetting({ path, body }),
@@ -49,16 +79,15 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
       setChanges(null)
       setApiKey("")
       setClearKey(false)
+      clearTest()
     },
-  })
-  const test = useMutation({
-    mutationFn: () => ModelSettingService.settingTestModelSetting({ path }),
   })
   const resetManual = useCallback(() => {
     setChanges(null)
     setApiKey("")
     setClearKey(false)
-  }, [])
+    clearTest()
+  }, [clearTest])
   const pageDraft = usePageDraft(orgId, "update_model_setting", resetManual)
   if (settings.isPending)
     return <p role="status">{t("admin.modelForm.loading")}</p>
@@ -93,7 +122,7 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
   function change(values: Partial<ModelSettingUpdateWritable>) {
     setChanges({ ...current, ...values })
     save.reset()
-    test.reset()
+    clearTest()
   }
   const selectClass = "h-9 w-full min-w-0 rounded-md border bg-background px-2"
   return (
@@ -364,6 +393,7 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
                       onChange={(e) => {
                         setApiKey(e.target.value)
                         save.reset()
+                        clearTest()
                       }}
                     />
                   </label>
@@ -379,7 +409,11 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
                         <input
                           type="checkbox"
                           checked={clearKey}
-                          onChange={(e) => setClearKey(e.target.checked)}
+                          onChange={(e) => {
+                            setClearKey(e.target.checked)
+                            save.reset()
+                            clearTest()
+                          }}
                         />
                         {t("admin.modelForm.clearKeyLabel")}
                       </label>
@@ -395,11 +429,37 @@ export function ModelSettingForm({ orgId }: { orgId: string }) {
           <p className="text-sm text-muted-foreground">
             {t("admin.modelForm.privacyNote")}
           </p>
-          <SetupError error={save.error ?? test.error} />
+          <SetupError
+            error={
+              save.error ??
+              (test.error && testErrorRun.current === testRunId.current
+                ? test.error
+                : null)
+            }
+          />
           {save.isSuccess && <p role="status">{t("admin.modelForm.saved")}</p>}
-          {test.data && (
-            <p role={test.data.data.ok ? "status" : "alert"}>
-              {test.data.data.message}
+          {test.data && test.data.run === testRunId.current && (
+            <p
+              role={test.data.res.data.ok ? "status" : "alert"}
+              className={
+                showTestLatency
+                  ? test.data.res.data.ok
+                    ? "text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                    : "text-xs font-medium text-destructive"
+                  : undefined
+              }
+            >
+              {showTestLatency
+                ? t(
+                    test.data.res.data.ok
+                      ? "setup.onboarding.model.latencyPassed"
+                      : "setup.onboarding.model.latencyFailed",
+                    {
+                      ms: test.data.latencyMs,
+                      message: test.data.res.data.message,
+                    },
+                  )
+                : test.data.res.data.message}
             </p>
           )}
           <div className="flex flex-wrap gap-2">

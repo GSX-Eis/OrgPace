@@ -296,4 +296,6 @@ def apply_patch(graph: WorldGraph, patch: GraphPatch) -> WorldGraph:
             raise PatchError(f"Invalid patch op: {op!r}")
     p_t, g_t = tuple(s.people.values()), tuple(s.goals.values())
     w_t, r_t = tuple(s.works.values()), tuple(s.rels.values())
-    return WorldGraph(p_t, g_t, w_t, r_t, tuple(s.comms.values()), s.levels)
+    return WorldGraph(
+        p_t, g_t, w_t, r_t, tuple(s.comms.values()), s.levels, graph.external_works
+    )

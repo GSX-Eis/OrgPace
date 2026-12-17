@@ -327,9 +327,9 @@
     },
     "unmatched": {
       "retry": "Retry unmatched accounts",
-      "triggerCount": "{{count}} unmatched Jira accounts",
-      "dialogTitle": "Unmatched Jira Accounts",
-      "dialogDesc": "Some Jira accounts hide their email or use a nickname. Verify before linking."
+      "triggerCount": "{{count}} unmatched external accounts",
+      "dialogTitle": "Unmatched External Accounts",
+      "dialogDesc": "Some external accounts (such as Jira) hide their email or use a nickname. Verify before linking."
     }
   }
 }

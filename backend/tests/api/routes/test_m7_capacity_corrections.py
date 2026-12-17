@@ -103,15 +103,31 @@ def test_assistant_preview_and_mcp_origin(
     from sqlmodel import select
 
     from app.domains.audit.models import AuditEvent
-    from app.domains.bot import core, store
+    from app.domains.bot import core, schemas, store, tools
     from app.domains.capacity.models import CapacityWorkloadRequest
-    from tests.api.routes.test_m6_capacity_assistant_reply import prepare
-    from tests.api.routes.test_m6_capacity_mcp import use
-    from tests.api.routes.test_mcp import initialize, token_for
+    from tests.api.routes.test_mcp import call, initialize, token_for
     from tests.domains.test_im_gateway import principal
 
     _, people, _ = capacity
+    mcp = initialize(client, token_for(db, people["E01"])[0], name="周修正客户端")
+    disabled_tools = client.post(
+        "/mcp",
+        headers=mcp,
+        json={"jsonrpc": "2.0", "id": 101, "method": "tools/list"},
+    )
+    assert disabled_tools.status_code == 200, disabled_tools.text
+    assert not (
+        {t["name"] for t in disabled_tools.json()["result"]["tools"]}
+        & {"list_capacity_departments", "get_my_workload", "request_workload_change"}
+    )
     enable(client, capacity)
+    dept_res = call(client, mcp, "list_capacity_departments", {})
+    assert not dept_res.get("isError"), dept_res
+    depts = dept_res["structuredContent"]
+    assert depts["count"] == len(depts["data"]) and depts["count"] >= 1
+    assert {"id", "name", "parent_department_id"} <= set(depts["data"][0])
+    wl_res = call(client, mcp, "get_my_workload", {})
+    assert not wl_res.get("isError"), wl_res
     person = people["E02"]
     p = principal(db, person.org_id, person.id)
     start = this_week(db, p.org_id).isoformat()
@@ -122,7 +138,19 @@ def test_assistant_preview_and_mcp_origin(
         "reason": "合成修正",
     }
     session = store.create_session(db, p)
-    card = prepare(db, p, session, "prepare_workload_request", body)
+    cards: list[schemas.Message] = []
+    prep_res = tools.call(db, p, session, cards, "prepare_workload_request", body)
+    assert isinstance(prep_res, dict) and "error" not in prep_res, prep_res
+    assert len(cards) == 1
+    card = cards[0]
+    assert isinstance(card, schemas.CapacityCard)
+    store.append_message(
+        db,
+        session,
+        "assistant",
+        schemas.TurnResponse(messages=cards).model_dump(mode="json"),
+    )
+    db.commit()
     assert f"周范围：{start} 至 {start}" in card.content
     assert not db.exec(
         select(CapacityWorkloadRequest).where(
@@ -132,8 +160,9 @@ def test_assistant_preview_and_mcp_origin(
     assert (
         core.act(db, p, session.id, card.actions[0]).messages[0].status == "confirmed"
     )
-    mcp = initialize(client, token_for(db, people["E01"])[0], name="周修正客户端")
-    result = use(client, mcp, "request_workload_change", body)
+    mcp_res = call(client, mcp, "request_workload_change", body)
+    assert not mcp_res.get("isError"), mcp_res
+    result = mcp_res["structuredContent"]
     assert result["start_week"] == start
     event = db.exec(
         select(AuditEvent).where(

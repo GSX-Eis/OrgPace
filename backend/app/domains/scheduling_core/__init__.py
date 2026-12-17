@@ -1,5 +1,14 @@
 """Zero-dependency pure in-memory scheduling microkernel."""
 
+from .bottlenecks import (
+    BottleneckDiagnosis,
+    BottleneckReason,
+    DisplaceableCommitment,
+    MenteeCandidate,
+    MenteeMatchKind,
+    OverloadedPersonWeek,
+    diagnose_bottlenecks,
+)
 from .cpsat_adapter import (
     CpSatGraphSolver,
     GraphSolverPort,
@@ -71,6 +80,8 @@ from .validator import (
 __all__ = [
     "AddRelation",
     "AddWork",
+    "BottleneckDiagnosis",
+    "BottleneckReason",
     "CapabilityBottleneck",
     "CapabilityRecord",
     "CapabilityRequirement",
@@ -79,6 +90,7 @@ __all__ = [
     "DEFAULT_WORK_ALLOCATION_PERCENT",
     "DependencyProjection",
     "DetailValue",
+    "DisplaceableCommitment",
     "FindingSeverity",
     "GoalImpact",
     "GoalNode",
@@ -88,7 +100,10 @@ __all__ = [
     "IdleCapabilityPerson",
     "ImpactDiff",
     "InjectRTFeedback",
+    "MenteeCandidate",
+    "MenteeMatchKind",
     "MergeWorks",
+    "OverloadedPersonWeek",
     "PatchError",
     "PatchOp",
     "PersonNode",
@@ -119,6 +134,7 @@ __all__ = [
     "WorkloadProjection",
     "WorldGraph",
     "apply_patch",
+    "diagnose_bottlenecks",
     "diff_impact",
     "iter_weeks",
     "project_dependency",

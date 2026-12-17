@@ -77,7 +77,6 @@ for (const email of [
   test(`${email} can export but cannot edit`, async ({ page }) => {
     await logInUser(page, email, process.env.DEMO_USER_PASSWORD!)
     await page.goto("/admin/rules?tab=dictionary")
-    await page.getByRole("link", { name: "能力词典", exact: true }).click()
     await expect(
       page.getByRole("button", { name: "导出当前词典" }),
     ).toBeEnabled()
@@ -266,7 +265,6 @@ test("admin browses categories, levels, published counts and searches", async ({
     process.env.DEMO_USER_PASSWORD!,
   )
   await page.goto("/admin/rules?tab=dictionary")
-  await page.getByRole("link", { name: "能力词典", exact: true }).click()
   const browser = page.getByRole("region", { name: "浏览能力词典" })
   const rows = browser
     .getByRole("row")
@@ -287,7 +285,7 @@ test("admin browses categories, levels, published counts and searches", async ({
   )
   await expect(
     drawer.getByRole("list", { name: "判断状态分布" }),
-  ).toContainText("存在争议")
+  ).toContainText("申诉中")
   await page.keyboard.press("Escape")
   await expect(trigger).toBeFocused()
   const navigation = browser.getByRole("navigation", { name: "能力分类" })
@@ -329,7 +327,6 @@ test("employee browses and searches without requesting statistics", async ({
     process.env.DEMO_USER_PASSWORD!,
   )
   await page.goto("/admin/rules?tab=dictionary")
-  await page.getByRole("link", { name: "能力词典", exact: true }).click()
   const browser = page.getByRole("region", { name: "浏览能力词典" })
   const rows = browser
     .getByRole("row")

@@ -40,6 +40,7 @@ test("reminder settings persist and stale badges follow profile data", async ({
       await section.getByRole("combobox", { name: "提醒周期" }).click()
       await page.getByRole("option", { name: label, exact: true }).click()
       await section.getByLabel("证据过期提醒（月）").fill("36")
+      await section.getByTestId("policy-write-gate-confirm").check()
       await section.getByRole("button", { name: "保存提醒设置" }).click()
       await expect(section.getByRole("status")).toContainText("已保存")
       await page.reload()

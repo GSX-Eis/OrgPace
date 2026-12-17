@@ -102,10 +102,14 @@ export async function saveCloud(
   url: string,
   email: string,
   token: string,
+  startDate?: string,
 ) {
   await page.getByLabel("站点地址").fill(url)
   await page.getByLabel("账号邮箱").fill(email)
   await page.getByLabel("API token", { exact: true }).fill(token)
+  if (startDate) {
+    await page.getByLabel("首次同步的起始日期").fill(startDate)
+  }
   await page.getByRole("button", { name: "保存", exact: true }).click()
   await expect(page.getByText("Jira 配置已保存。")).toBeVisible()
 }

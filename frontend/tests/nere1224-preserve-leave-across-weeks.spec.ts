@@ -78,7 +78,7 @@ test("NERE-1224：跨周调整负荷时保留已有请假，支持单周正常�
     (
       await request.put(`${base}/capacity-settings`, {
         headers,
-        data: { enabled: true, requester_policy: "everyone" },
+        data: { enabled: true },
       })
     ).ok(),
   ).toBeTruthy()
@@ -148,9 +148,9 @@ test("NERE-1224：跨周调整负荷时保留已有请假，支持单周正常�
   await expect(e1Row.getByText("可用上限 80%", { exact: true })).toBeVisible()
   await expect(e1Row.getByText("可用上限 60%", { exact: true })).toBeVisible()
 
-  // 1. 从 W0 打开「设置周投入」，跨周 (W0..W2) 只修改「其他工作占比」为 25%
+  // 1. 从 W0 打开「设置周负荷」，跨周 (W0..W2) 只修改「其他工作占比」为 25%
   await e1Row.getByRole("button", { name: "设置", exact: true }).click()
-  const editDrawer = page.getByRole("dialog", { name: "设置周投入 · 陈一" })
+  const editDrawer = page.getByRole("dialog", { name: "设置周负荷 · 陈一" })
   await expect(editDrawer.getByLabel("可用上限（%）")).toHaveValue("100")
   await expect(
     editDrawer.getByRole("checkbox", { name: "请假" }),
@@ -197,12 +197,12 @@ test("NERE-1224：跨周调整负荷时保留已有请假，支持单周正常�
     [w2Thu, w2Fri],
   ])
 
-  // 2. 单周正常编辑：点开 W1 详情再进「设置周投入」，只改占比为 15%，保留 80% 请假
+  // 2. 单周正常编辑：点开 W1 详情再进「设置周负荷」，只改占比为 15%，保留 80% 请假
   await e1Row
     .getByRole("button", { name: /25% \/ 80%.*请假，查看负荷明细/ })
     .click()
   const detailsDrawer = page.getByRole("dialog", { name: "负荷明细 · 陈一" })
-  await detailsDrawer.getByRole("button", { name: "设置周投入" }).click()
+  await detailsDrawer.getByRole("button", { name: "设置周负荷" }).click()
   await expect(editDrawer.getByLabel("可用上限（%）")).toHaveValue("80")
   await expect(editDrawer.getByRole("checkbox", { name: "请假" })).toBeChecked()
   await editDrawer.getByLabel("其他工作占比（%）").fill("15")
@@ -228,7 +228,7 @@ test("NERE-1224：跨周调整负荷时保留已有请假，支持单周正常�
   await e1Row
     .getByRole("button", { name: /15% \/ 80%.*请假，查看负荷明细/ })
     .click()
-  await detailsDrawer.getByRole("button", { name: "设置周投入" }).click()
+  await detailsDrawer.getByRole("button", { name: "设置周负荷" }).click()
   await editDrawer.getByRole("checkbox", { name: "请假" }).uncheck()
   await expect(editDrawer.getByLabel("可用上限（%）")).toHaveValue("100")
   await expect(

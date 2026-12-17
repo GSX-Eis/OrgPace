@@ -88,7 +88,7 @@ def test_workload_reviewers_match_notification_recipients(
             InboxItem.message
             == (
                 f"{WORKLOAD_REVIEW_NOTICE}（周次 {week} 至 {week}）。"
-                "请前往「待审批 → 负荷与延期」处理。"
+                "请前往「待审批 → 负荷调整」处理。"
             ),
         )
     ).all()
@@ -126,7 +126,7 @@ def test_manager_cannot_be_their_own_workload_reviewer(
                 InboxItem.message
                 == (
                     f"{WORKLOAD_REVIEW_NOTICE}（周次 {week} 至 {week}）。"
-                    "请前往「待审批 → 负荷与延期」处理。"
+                    "请前往「待审批 → 负荷调整」处理。"
                 ),
             )
         ).first()

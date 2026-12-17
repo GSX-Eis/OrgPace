@@ -3,12 +3,7 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { test } from "node:test"
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
-import type {
-  BorrowRequest,
-  DemandPublic,
-  ExtensionPublic,
-  WorkloadRequestPublic,
-} from "@/client"
+import type { WorkloadRequestPublic } from "@/client"
 import {
   pendingApprovalGates,
   summarizePendingApprovals,
@@ -20,35 +15,22 @@ test("pendingApprovalGates prevents unauthorized fan-out queries for plain emplo
       orgId: "org-1",
       capacityEnabled: true,
       canReview: false,
-      manages: false,
-      hasEmployee: true,
     }),
     {
       reviews: false,
       workloads: false,
-      extensions: false,
-      incoming: false,
-      selection: false,
-      consent: true,
     },
   )
 
-  // Pure reporting-line delegate without dept_manager role can review profiles/workloads/extensions.
   deepEqual(
     pendingApprovalGates({
       orgId: "org-1",
       capacityEnabled: true,
       canReview: true,
-      manages: false,
-      hasEmployee: true,
     }),
     {
       reviews: true,
       workloads: true,
-      extensions: true,
-      incoming: false,
-      selection: false,
-      consent: true,
     },
   )
 
@@ -57,64 +39,31 @@ test("pendingApprovalGates prevents unauthorized fan-out queries for plain emplo
       orgId: "org-1",
       capacityEnabled: false,
       canReview: true,
-      manages: true,
-      hasEmployee: true,
     }),
     {
       reviews: true,
       workloads: false,
-      extensions: false,
-      incoming: false,
-      selection: false,
-      consent: false,
     },
   )
 })
 
-test("summarizePendingApprovals filters pending items, non-actionable demands, and computes counts", () => {
+test("summarizePendingApprovals filters pending workload requests and computes counts", () => {
   const result = summarizePendingApprovals({
     canReview: true,
-    manages: true,
     capacityEnabled: true,
-    hasEmployee: true,
     profileCount: 2,
     workloads: [
       { id: "w1", status: "pending" } as WorkloadRequestPublic,
       { id: "w2", status: "approved" } as WorkloadRequestPublic,
     ],
-    extensions: [
-      { id: "e1", status: "pending" } as ExtensionPublic,
-      { id: "e3", status: "returned" } as ExtensionPublic,
-    ],
-    incomingData: {
-      count: 1,
-      data: [
-        { id: "d1", can_reply: true } as DemandPublic,
-        { id: "d2", can_reply: false } as DemandPublic,
-      ],
-    },
-    selectionBorrows: [
-      { id: "b1", status: "pending_selection" } as BorrowRequest,
-      { id: "b2", status: "selected" } as BorrowRequest,
-    ],
-    consentBorrows: [
-      { id: "b3", status: "pending_consent" } as BorrowRequest,
-      { id: "b4", status: "waiting_commitment" } as BorrowRequest,
-    ],
   })
 
   equal(result.pendingWorkloads.length, 1)
-  equal(result.pendingExtensions.length, 1)
-  equal(result.pendingExtensions[0].id, "e1")
-  equal(result.demands.length, 1)
-  equal(result.borrows.length, 2)
   deepEqual(result.counts, {
     profile: 2,
-    workload: 2,
-    demand: 1,
-    borrow: 2,
+    workload: 1,
   })
-  equal(result.totalCount, 7)
+  equal(result.totalCount, 3)
 })
 
 test("disabled QueryObserver stays pending/idle so gated-off profile must be omitted from section queries", () => {
@@ -132,8 +81,6 @@ test("disabled QueryObserver stays pending/idle so gated-off profile must be omi
     orgId: "org-test",
     capacityEnabled: true,
     canReview: false,
-    manages: false,
-    hasEmployee: true,
   })
   const sectionQueries = gates.reviews ? [profile] : []
   equal(
@@ -174,44 +121,27 @@ test("usePendingApprovals keeps section query array references stable across fre
 
     const state = {
       org: { id: "org-1" },
-      roles: ["dept_manager"],
       canReview: true,
-      employeeId: "emp-1",
       capacityEnabled: true,
       queries: {
         profile: { isPending: false, isError: false, isSuccess: true, data: { count: 1 }, refetch: async () => {} },
         workloads: { isPending: false, isError: false, isSuccess: true, data: { data: [] }, refetch: async () => {} },
-        extensions: { isPending: false, isError: false, isSuccess: true, data: { data: [] }, refetch: async () => {} },
-        incoming: { isPending: false, isError: false, isSuccess: true, data: { count: 0, data: [] }, refetch: async () => {} },
-        selection: { isPending: false, isError: false, isSuccess: true, data: [], refetch: async () => {} },
-        consent: { isPending: false, isError: false, isSuccess: true, data: [], refetch: async () => {} },
       },
     }
 
     const wrap = (entry) => ({ ...entry })
     mock.module("@tanstack/react-query", () => ({
       queryOptions: (opts) => opts,
-      useQuery: (opts) => {
-        const key = opts.queryKey?.[2]
-        if (key === "requests") return wrap(state.queries.workloads)
-        if (key === "demands") return wrap(state.queries.incoming)
-        if (key === "borrows") return wrap(opts.queryKey?.[3] ? state.queries.consent : state.queries.selection)
-        return wrap(state.queries.workloads)
-      },
+      useQuery: () => wrap(state.queries.workloads),
     }))
     mock.module("@/hooks/useOrg", () => ({
       useOrg: () => ({
         org: state.org,
-        roles: state.roles,
         canReview: state.canReview,
-        employeeId: state.employeeId,
       }),
     }))
     mock.module("@/hooks/useReviews", () => ({
       useReviews: () => wrap(state.queries.profile),
-    }))
-    mock.module("@/components/Capacity/AssignmentFields", () => ({
-      useExtensions: () => wrap(state.queries.extensions),
     }))
     mock.module("@/components/Capacity/shared", () => ({
       useCapacitySettings: () => ({ data: { enabled: state.capacityEnabled } }),
@@ -227,10 +157,7 @@ test("usePendingApprovals keeps section query array references stable across fre
     const second = render()
     equal(first.profileQueries === second.profileQueries, true)
     equal(first.workloadQueries === second.workloadQueries, true)
-    equal(first.demandQueries === second.demandQueries, true)
-    equal(first.borrowQueries === second.borrowQueries, true)
-    equal(first.workloadQueries.length, 2)
-    equal(first.borrowQueries.length, 2)
+    equal(first.workloadQueries.length, 1)
 
     state.queries.workloads = {
       ...state.queries.workloads,
@@ -239,28 +166,16 @@ test("usePendingApprovals keeps section query array references stable across fre
     }
     const third = render()
     equal(third.profileQueries === second.profileQueries, true)
-    equal(third.demandQueries === second.demandQueries, true)
-    equal(third.borrowQueries === second.borrowQueries, true)
     equal(third.workloadQueries !== second.workloadQueries, true)
     equal(third.workloadQueries[0].isPending, true)
 
     state.canReview = false
-    state.roles = []
     const fourth = render()
     const fifth = render()
     equal(fourth.profileQueries.length, 0)
     equal(fourth.workloadQueries.length, 0)
-    equal(fourth.demandQueries.length, 0)
-    equal(fourth.borrowQueries.length, 1)
     equal(fourth.profileQueries === fifth.profileQueries, true)
     equal(fourth.workloadQueries === fifth.workloadQueries, true)
-    equal(fourth.demandQueries === fifth.demandQueries, true)
-    equal(fourth.borrowQueries === fifth.borrowQueries, true)
-
-    state.capacityEnabled = false
-    const sixth = render()
-    equal(sixth.borrowQueries.length, 0)
-    equal(sixth.workloadQueries === fifth.workloadQueries, true)
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
@@ -269,76 +184,219 @@ test("usePendingApprovals keeps section query array references stable across fre
   equal(result.status, 0, result.stderr || result.stdout)
 })
 
-test("ReviewsPage workload tab renders generic emptyAll when capacity is disabled and specific empty states when enabled", () => {
+test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch boxes and filters by type", () => {
   const frontendDir = path.resolve(import.meta.dirname, "../..")
   const script = `
     import { mock } from "bun:test"
-    import { equal } from "node:assert/strict"
+    import { deepEqual, equal } from "node:assert/strict"
     import { createElement } from "react"
     import { renderToStaticMarkup } from "react-dom/server"
+    import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
-    const state = { capacityEnabled: false }
-    const countOccurrences = (haystack, needle) =>
-      needle ? haystack.split(needle).length - 1 : 0
-
+    const real = await import("@tanstack/react-router")
+    let search = {}
     mock.module("@tanstack/react-router", () => ({
-      createFileRoute: () => (opts) => ({
-        options: opts,
-        useSearch: () => ({ type: "workload" }),
-      }),
+      ...real,
+      createFileRoute: () => (opts) => ({ options: opts, useSearch: () => search }),
       Link: ({ children }) => createElement("a", null, children),
     }))
     mock.module("@/hooks/useOrg", () => ({
-      useOrg: () => ({ org: { id: "org-1" }, employeeId: "emp-1" }),
+      useOrg: () => ({ org: { id: "org-1" }, roles, employeeId: "emp-1" }),
     }))
+    let roles = ["org_admin"]
+    const { buildApprovalRows, summarizeRows } = await import("./src/components/Reviews/approvalRows.ts")
+    const profile = (id, extra = {}) => ({
+      id, employee_name: "员工" + id, department_name: "研发二部", item_count: 1, can_decide: true,
+      owner_reviewed: true, revision: 1, capability_preview: ["数据建模 L1→L2"], ...extra,
+    })
+    const rows = buildApprovalRows({
+      profiles: [
+        profile("safe", { safe_batch_eligible: true, acting_for_name: "张明", submitted_at: "2026-12-01T00:00:00Z" }),
+        profile("fb", { safe_batch_eligible: true, has_employee_feedback: true }),
+        profile("blocked", { safe_batch_eligible: false, batch_block_reasons: ["server-reason"] }),
+      ],
+      workloads: [{ id: "w1", status: "pending", employee_name: "负荷员工", requested_percent: 85, created_at: "2026-12-02T00:00:00Z" }],
+      patches: [{ id: "p1", status: "pending", goal_title: "请求方项目", visibility_mode: "department_scoped", my_pending_roles: ["self_consent"], displaced_projects: [{ goal_id: "g", project_name: "核心", is_critical_path: true }], created_at: "2026-12-03T00:00:00Z" }],
+      appeals: [{ id: "a1", status: "open", employee_id: "emp-1", reason: "本人申诉", created_at: "2026-12-04T00:00:00Z" }],
+      employeeId: "emp-1",
+    })
+    const query = (isPending, isError) => ({
+      isPending, isError, isSuccess: !isPending && !isError, refetch: async () => {},
+    })
+    const queries = { profile: [query(false, false)], workload: [query(false, false)], collab: [query(false, false)], appeal: [query(false, false)] }
     mock.module("@/hooks/usePendingApprovals", () => ({
-      PENDING_DEMAND_PAGE_SIZE: 100,
-      pendingDemandPageOptions: () => ({}),
-      useBorrowRequests: () => ({}),
-      usePendingApprovals: () => ({
-        capacity: {
-          isLoading: false,
-          isError: false,
-          isSuccess: true,
-          data: { enabled: state.capacityEnabled },
-          refetch: async () => {},
-        },
-        profileData: undefined,
-        profileQueries: [],
-        pendingWorkloads: [],
-        pendingExtensions: [],
-        demands: [],
-        borrows: [],
-        counts: { profile: 0, workload: 0, demand: 0, borrow: 0 },
-        totalCount: 0,
-        workloadQueries: state.capacityEnabled
-          ? [{ isPending: false, isError: false, isSuccess: true, refetch: async () => {} }]
-          : [],
-        demandQueries: [],
-        borrowQueries: [],
-      }),
+      useApprovalWorkbench: () => ({ rows, counts: summarizeRows(rows), delegates: [], queries }),
     }))
-
     const i18n = (await import("./src/i18n/index.ts")).default
     await i18n.changeLanguage("zh-CN")
     const { Route } = await import("./src/routes/_layout/reviews.index.tsx")
-    const ReviewsPage = Route.options.component
+    deepEqual(Route.options.validateSearch({ type: "demand" }), { type: undefined })
+    deepEqual(Route.options.validateSearch({ type: "borrow" }), { type: undefined })
+    deepEqual(Route.options.validateSearch({ type: "appeals" }), { type: "appeals" })
+    deepEqual(Route.options.validateSearch({ type: "profile" }), { type: "profile" })
+    deepEqual(Route.options.validateSearch({ type: "workload" }), { type: "workload" })
+    const page = () => renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(Route.options.component)))
+    const boxes = (h) => h.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? []
 
-    const emptyAll = i18n.t("reviews.list.emptyAll")
-    const approvalsEmpty = i18n.t("capacity.approvals.empty")
-    const extensionsEmpty = i18n.t("capacity.extensions.empty")
+    const html = page()
+    for (const text of ["全部待审批", "待员工确认", "申诉复核", "代理待办", "批量", "事项与对象", "影响摘要与风控", "权限与代理", "等待时长", "操作",
+      "含 1 项低风险可安全批量", "SelfApprovalForbidden", "查看只读", "已锁定", "逐条审阅", "请求方项目"])
+      equal(html.includes(text), true, text)
+    // 6 rows: only the server-eligible, feedback-free profile has an enabled checkbox.
+    equal(boxes(html).length, 6)
+    equal(boxes(html).filter((b) => !b.includes('disabled=""')).length, 1)
+    equal(html.includes("safe-batch-bar"), false)
 
-    state.capacityEnabled = false
-    const disabledHtml = renderToStaticMarkup(createElement(ReviewsPage))
-    equal(countOccurrences(disabledHtml, emptyAll), 1)
-    equal(countOccurrences(disabledHtml, approvalsEmpty), 0)
-    equal(countOccurrences(disabledHtml, extensionsEmpty), 0)
+    // Legacy deep links filter by kind; an own appeal stays visible but read-only.
+    search = { type: "workload" }
+    const workload = page()
+    equal(boxes(workload).length, 1)
+    equal(workload.includes("负荷员工"), true)
+    equal(workload.includes("员工safe"), false)
+    search = { type: "appeals" }
+    const appeals = page()
+    equal(boxes(appeals).length, 1)
+    equal(appeals.includes("查看只读"), true)
+    equal(appeals.includes("负荷员工"), false)
 
-    state.capacityEnabled = true
-    const enabledHtml = renderToStaticMarkup(createElement(ReviewsPage))
-    equal(countOccurrences(enabledHtml, emptyAll), 0)
-    equal(countOccurrences(enabledHtml, approvalsEmpty), 1)
-    equal(countOccurrences(enabledHtml, extensionsEmpty), 1)
+    // Only org admins may enter the appeals queue; others get an explicit notice and no row.
+    for (const other of [["dept_manager"], []]) {
+      roles = other
+      const denied = page()
+      equal(denied.includes('data-testid="appeals-admin-only"'), true)
+      equal(denied.includes("本人申诉"), false)
+      equal(boxes(denied).length, 0)
+    }
+    roles = ["org_admin"]
+    equal(page().includes("appeals-admin-only"), false)
+
+    // A pending or failed source only affects the filters that read it.
+    const row = (kind, id) => 'data-testid="approval-row-' + kind + ":" + id + '"'
+    for (const unrelated of [query(true, false), query(false, true)]) {
+      queries.workload = [unrelated]
+      queries.collab = [unrelated]
+      queries.appeal = [unrelated]
+      search = { type: "profile" }
+      equal(page().includes(row("profile", "safe")), true)
+      equal(page().includes('role="alert"'), false)
+      // The full view keeps rows of the sources that loaded.
+      search = {}
+      equal(page().includes(row("profile", "safe")), true)
+    }
+    queries.workload = [query(false, true)]
+    search = { type: "workload" }
+    const failedWorkload = page()
+    equal(failedWorkload.includes(row("workload", "w1")), true)
+    equal(failedWorkload.includes('role="alert"'), true)
+    queries.profile = [query(true, false)]
+    search = { type: "profile" }
+    equal(page().includes(row("profile", "safe")), true)
+
+    // NERE-2821 CB-6: a pick that lost eligibility is dropped, and never comes back after a refresh.
+    const React = await import("react")
+    let slot = 0, state = []
+    mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key) => key }) }))
+    mock.module("@tanstack/react-query", () => ({ useQueryClient: () => ({}) }))
+    mock.module("react", () => ({ ...React, useState(init) {
+      const i = slot++
+      if (!(i in state)) state[i] = typeof init === "function" ? init() : init
+      return [state[i], (next) => { state[i] = typeof next === "function" ? next(state[i]) : next }]
+    } }))
+    const { sharesBatchEmployee } = await import("./src/components/Reviews/approvalRows.ts")
+    const refresh = (eligible) => rows.splice(0, rows.length, ...buildApprovalRows({ profiles:
+      ["a", "b"].map((id) => profile(id, { subject_employee_id: "E", safe_batch_eligible: id === "b" || eligible })),
+    }))
+    search = {}
+    const renderQueue = () => { slot = 0; return Route.options.component().props.children }
+    const toggle = (id) => {
+      const { props } = renderQueue()[3]
+      const row = props.rows.find((r) => r.id === id)
+      if (!row.safeBatchEligible || sharesBatchEmployee(row, props.rows, props.selected)) throw Error("Cannot pick " + id)
+      props.onToggle(row.key)
+    }
+    refresh(true); toggle("a")
+    refresh(false); renderQueue(); toggle("b")
+    refresh(true)
+    deepEqual(renderQueue()[4].props.rows.map((r) => r.id), ["b"])
+  `
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(result.status, 0, result.stderr || result.stdout)
+})
+
+test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads delegations", () => {
+  const frontendDir = path.resolve(import.meta.dirname, "../..")
+  const script = `
+    import { mock } from "bun:test"
+    import { deepEqual, equal } from "node:assert/strict"
+
+    mock.module("react", () => ({ useMemo: (factory) => factory() }))
+    const calls = []
+    const seen = []
+    const service = (name) =>
+      new Proxy({}, { get: (_t, fn) => async (args) => { calls.push(name + "." + String(fn)); return { data: Array.isArray(args?.query) ? [] : [] } } })
+    const realClient = await import("@/client")
+    mock.module("@/client", () => ({
+      ...realClient,
+      AppealsService: service("appeals"),
+      CapacityService: service("capacity"),
+      CollabService: service("collab"),
+      ReviewDelegationsService: service("delegations"),
+    }))
+    // Like TanStack Query: a disabled query stays pending and may still hold cached data.
+    const capacity = { enabled: true }
+    mock.module("@tanstack/react-query", () => ({
+      queryOptions: (o) => o,
+      useQuery: (opts) => {
+        seen.push(opts)
+        if (opts.queryKey[0] === "collab")
+          return {
+            isPending: !opts.enabled,
+            isError: Boolean(opts.enabled && !capacity.enabled),
+            isSuccess: Boolean(opts.enabled && capacity.enabled),
+            data: opts.enabled ? [] : [{ id: "stale-collab", status: "pending" }],
+            refetch: async () => {},
+          }
+        return { isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }
+      },
+    }))
+    const user = { roles: [], canReview: false }
+    mock.module("@/hooks/useOrg", () => ({
+      useOrg: () => ({ org: { id: "org-1" }, roles: user.roles, canReview: user.canReview, employeeId: "e1" }),
+    }))
+    mock.module("@/hooks/useReviews", () => ({
+      useReviews: () => ({ isPending: false, isError: false, isSuccess: true, data: { data: [{ id: "p", can_decide: true }], count: 1 }, refetch: async () => {} }),
+    }))
+    mock.module("@/components/Capacity/shared", () => ({
+      useCapacitySettings: () => ({ isPending: false, isError: false, isSuccess: true, data: { enabled: capacity.enabled }, refetch: async () => {} }),
+    }))
+    const { useApprovalWorkbench } = await import("./src/hooks/usePendingApprovals.ts")
+    const run = async (roles, canReview) => {
+      user.roles = roles
+      user.canReview = canReview
+      seen.length = 0
+      calls.length = 0
+      useApprovalWorkbench()
+      for (const o of seen) if (o.enabled) await o.queryFn({ signal: undefined })
+      return [...calls].sort()
+    }
+    const employee = await run([], false)
+    deepEqual(employee, ["collab.listCollabPatches"])
+    const manager = await run(["dept_manager"], true)
+    deepEqual(manager, ["capacity.listWorkloadRequests", "collab.listCollabPatches", "delegations.delegationsReadDelegations"])
+    const admin = await run(["org_admin"], true)
+    equal(admin.includes("appeals.listDisputes"), true)
+    equal(admin.some((c) => /create|delete|revoke/i.test(c)), false)
+    // Planning and load off: the server 404s collaboration, so it is neither asked nor aggregated.
+    capacity.enabled = false
+    const off = await run(["dept_manager"], true)
+    deepEqual(off, ["delegations.delegationsReadDelegations"])
+    const result = useApprovalWorkbench()
+    equal(seen.some((o) => o.queryKey[0] === "collab" && o.enabled), false)
+    equal(Object.values(result.queries).flat().some((q) => q.isError || q.isPending), false)
+    deepEqual(result.rows.map((r) => r.id), ["p"])
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,

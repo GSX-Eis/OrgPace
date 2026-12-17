@@ -3,30 +3,8 @@
     "pageTitle": "待审批 - 知程",
     "heading": "待审批",
     "filterNavAria": "待审批类型",
-    "filters": {
-      "all": "全部",
-      "profile": "画像变更",
-      "workload": "负荷与延期",
-      "demand": "协作需求",
-      "borrow": "借调确认"
-    },
+    "appealsAdminOnly": "申诉复核仅企业管理员可处理，你当前的角色没有权限查看或处理申诉。",
     "emptyAll": "暂无待审批事项",
-    "borrowBadge": "借调确认",
-    "borrowMine": "待本人确认",
-    "borrowSelect": "待确认人选",
-    "handleAction": "处理",
-    "demand": {
-      "paginationAria": "协作需求分页",
-      "prevPage": "上一页",
-      "nextPage": "下一页",
-      "pageSummary": "第 {{page}} 页 · 共 {{count}} 条",
-      "legacyRepliedBadge": "旧答复待排期",
-      "badge": "协作需求",
-      "viewDetails": "查看详情",
-      "assistantPrompt": "请模拟并帮我答复部门需求 {{id}}（{{capability}}，{{start}} 至 {{end}}）。",
-      "draftWithAssistant": "用助手拟定方案",
-      "empty": "暂无待答复需求"
-    },
     "profile": {
       "countStatus": "{{count}} 条待审批",
       "badge": "画像变更",
@@ -50,7 +28,6 @@
     "submittedDesc": "审批结果已通知员工。",
     "backToReviews": "返回待审批",
     "staleError": "内容已更新，请刷新查看",
-    "unavailableError": "该申请已处理、已撤回，或你没有审批权限",
     "heading": "画像审批",
     "itemsAria": "待审批变更项",
     "itemsHeading": "待审批变更项",
@@ -63,13 +40,12 @@
     "labelExplanation": "起草说明",
     "labelUncertainty": "待核实点",
     "labelOwnerStatement": "员工补充",
-    "labelObjection": "员工异议",
+    "labelObjection": "审批前员工反馈",
     "fieldColon": "{{label}}：",
     "panelAria": "审批决策面板",
     "panelTitle": "审批决策面板",
     "selectedCount": "{{selected}}/{{total}} 已选",
     "deptEmpty": "未分配部门",
-    "actingFor": "代{{name}}审批",
     "assignmentReason": "分配原因：{{reason}}",
     "ownerUnreviewed": "员工未确认",
     "itemLegend": "{{name}}的审批意见",
@@ -85,5 +61,127 @@
     "confirmOverallComment": "整体意见：{{comment}}",
     "submitting": "正在提交…",
     "confirmSubmit": "确认提交"
+  },
+  "gate": {
+    "confirmLabel": "我已核对影响预览，确认批准",
+    "revokeNote": "批准后 24 小时内可在「企业管理 → 审计日志」一键撤回并恢复原版本。",
+    "rejectToggle": "驳回（必填理由）",
+    "rejectConfirm": "确认驳回",
+    "rejectPrivacy": "拒绝理由仅对申请人/被邀请员工可见，不写入能力画像或考核",
+    "rejectReasonLabel": "驳回理由（必填）",
+    "approveBtn": "确认批准",
+    "selfTitle": "不能审批本人的请求",
+    "selfBody": "本人的申请或申诉须由汇报线上级处理，你只能查看，批准和驳回已锁定。",
+    "forbiddenError": "你没有审批该申请的权限",
+    "notFoundError": "该申请不存在或已撤回",
+    "actingBanner": "汇报线自动代理 · 代表 {{name}}（actingFor）",
+    "actingSource": "来自只读 GET /me/review-delegations，决策记入审计日志。",
+    "lockOverCap": "批准后负荷将超过 100%，属于禁区，不能批准。",
+    "lockGoalOwner": "受波及项目缺少项目负责人确认，不能批准。",
+    "lockHardCap": "批准后负荷将超过企业设定的负荷上限，不能批准。",
+    "lockRestricted": "该申请涉及你无权查看的负荷或项目影响，当前不能批准。",
+    "rejectPrivacyProfile": "驳回理由会通知员工本人，管辖经理和有审批权的人也能看到，不写入能力画像或考核。",
+    "impactHeading": "负荷与受波及项目影响",
+    "chainHeading": "审批链",
+    "singleSign": "单签不生效：需全部签核通过才会生效。",
+    "diffHeading": "版本前后变化与员工反馈",
+    "load": {
+      "change": "{{before}}% → {{after}}%",
+      "marker": "70% 常规配额",
+      "regular": "常规配额内",
+      "elastic": "赶工额度（71–100%）",
+      "over": ">100% 禁区（不可保存）"
+    },
+    "revokeNoteRequest": "批准后 24 小时内如需撤回，请联系企业管理员在「企业管理 → 审计日志」处理。",
+    "requestedPercent": "所需负荷 {{percent}}%",
+    "revokeNoteNone": "待签核期间（尚未全员签核）发起人可撤回；全员签核生效后不可一键撤回，如需调整请发起新排期变更，并留痕于审计日志。"
+  },
+  "workbench": {
+    "cards": {
+      "all": {
+        "title": "全部待审批",
+        "tag": "{{count}} 项可决策",
+        "sub": "含 {{count}} 项低风险可安全批量"
+      },
+      "self_consent": {
+        "title": "待员工确认",
+        "tag": "self_consent",
+        "sub": "与经理审批严格分轨"
+      },
+      "appeals": {
+        "title": "申诉复核",
+        "tag": "本人硬锁",
+        "sub": "SelfApprovalForbidden"
+      },
+      "delegated": {
+        "title": "代理待办",
+        "tag": "actingFor",
+        "sub": "汇报线自动代理（无手动入口）"
+      }
+    },
+    "columns": {
+      "batch": "批量",
+      "item": "事项与对象",
+      "impact": "影响摘要与风控",
+      "role": "权限与代理",
+      "sla": "等待时长",
+      "action": "操作"
+    },
+    "risk": {
+      "safe": "低风险 · 可安全批量",
+      "feedback": "含审批前员工反馈 · 禁批量",
+      "blocked": "暂不可批量",
+      "workload": "负荷调整 · 禁批量",
+      "elastic": "赶工额度 · 禁批量",
+      "overCap": ">100% 禁区 · 禁批量",
+      "unverified": "缺平台负荷基准 · 待核验",
+      "collab": "跨部门借调 · 禁批量",
+      "critical": "关键路径硬锁 · 禁批量",
+      "appeal": "申诉复核 · 禁批量",
+      "ownAppeal": "SelfApprovalForbidden"
+    },
+    "riskSub": {
+      "safe": "无员工反馈 · 负荷无变化",
+      "feedback": "须先核对补充依据后逐条决策",
+      "ownAppeal": "ownAppealNotice：本人不可自审",
+      "critical": "受挤占：{{projects}}"
+    },
+    "role": {
+      "manager": "直属经理审批",
+      "readOnly": "无审批权限",
+      "routedUp": "已路由至上级",
+      "admin": "企业管理员复核"
+    },
+    "sla": {
+      "waited": "已等 {{count}} 天",
+      "locked": "已锁定"
+    },
+    "action": {
+      "review": "审阅",
+      "reviewEach": "逐条审阅",
+      "readonly": "查看只读"
+    },
+    "kind": {
+      "profile": "常规能力画像",
+      "workload": "负荷调整",
+      "collab": "跨部门借调",
+      "appeal": "能力画像申诉"
+    },
+    "delegates": "汇报线自动代理（只读）：{{names}}",
+    "emptyBucket": "该分类暂无待审批事项",
+    "workloadSub": "负荷调整 · 申请 {{percent}}%",
+    "redactedSub": "跨部门借调 · 其他部门员工与审批细节已隐藏",
+    "batchSelect": "选择「{{name}}」加入安全批量",
+    "batch": {
+      "title": "受限安全批量确认 · 已选 {{count}} 项低风险能力画像",
+      "excluded": "已自动排除 {{count}} 项高风险（借调/赶工/关键路径/本人申诉/含反馈）",
+      "line": "{{name}}（{{dept}}）：{{change}}",
+      "acting": "汇报线自动代理 · 代表 {{name}}（actingFor）· 记入审计日志",
+      "confirmAdmin": "我已逐条核对以上 {{count}} 项低风险变更清单；知悉生效后 24 小时内可在审计日志一键撤回并恢复原版本",
+      "confirmRequest": "我已逐条核对以上 {{count}} 项低风险变更清单；知悉生效后 24 小时内可联系企业管理员在审计日志一键撤回并恢复原版本",
+      "sameEmployee": "同一员工每次安全批量仅限 1 项，保障 24 小时可撤回",
+      "limit": "单次安全批量最多 {{max}} 项，请先提交当前批次",
+      "submit": "确认安全批量通过 ({{count}})"
+    }
   }
 }

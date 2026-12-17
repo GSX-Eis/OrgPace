@@ -18,7 +18,7 @@ from app.domains.change_request.schemas import ItemInput
 from app.domains.org.models import OrgMembership, Role, RoleGrant
 from app.domains.review.models import ApprovalPolicy
 from app.domains.setup.models import SetupStatus
-from app.domains.setup.wizard import update_step
+from app.domains.setup.wizard import read_setup, update_step
 from app.models import User
 from tests.api.routes.test_employee_requests import payload, principal_for
 from tests.domains.test_admin_assistant import admin
@@ -139,7 +139,9 @@ def test_recent_sessions(
     org_id = people["E02"].org_id
     p = admin(db, org_id) if administrator else principal_for(db, org_id)
     if administrator:
-        update_step(db, p, "model", SetupStatus.SKIPPED)
+        for step in read_setup(db, org_id).steps:
+            if step.required and step.status == "pending":
+                update_step(db, p, step.key, SetupStatus.SKIPPED)
     settings = db.get(BotSetting, org_id) or BotSetting(org_id=org_id)
     settings.retention_days = days
     db.add(settings)

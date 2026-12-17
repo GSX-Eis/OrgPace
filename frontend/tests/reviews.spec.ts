@@ -4,6 +4,7 @@ import type {
   PendingReviews,
   ReviewDetail,
 } from "../src/client"
+import { openProfileReview, queueRow } from "./utils/approvals"
 import { expectChineseCopy } from "./utils/copy"
 import { logInUser } from "./utils/user"
 
@@ -283,8 +284,8 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       pendingCard.getByRole("button", { name: "收起" }),
     ).toBeVisible()
     await enter(ownerToken, `/reviews/${draft.id}`)
-    await expect(page.getByRole("alert")).toContainText(
-      "该申请已处理、已撤回，或你没有审批权限",
+    await expect(page.getByTestId("self-approval-forbidden")).toContainText(
+      "SelfApprovalForbidden",
     )
     await expect(page.getByRole("link", { name: /^待审批/ })).toHaveCount(0)
     const unpublished = await (
@@ -293,7 +294,7 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     expect(unpublished.latest_published).toBeNull()
     if (reviewer === "delegate") {
       await enter(reviewerToken, "/reviews")
-      await page.locator(`a[href="/reviews/${draft.id}"]`).click()
+      await openProfileReview(page, draft.id)
     } else {
       await enter(reviewerToken, "/inbox")
       await page
@@ -306,7 +307,9 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     await expect(page.getByRole("heading", { name: "画像审批" })).toBeVisible()
     if (reviewer === "delegate")
       await expect(
-        page.getByText("代合成经理审批", { exact: true }),
+        page.getByText("汇报线自动代理 · 代表 合成经理（actingFor）", {
+          exact: true,
+        }),
       ).toBeVisible()
     if (reviewer === "manager") {
       await page.route(`**/orgs/${admin.org_id}/reviews`, async (route) => {
@@ -322,6 +325,15 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       await expect(
         page.getByRole("link", { name: "查看并审批", exact: true }),
       ).toHaveCount(0)
+      await queueRow(page, "profile", draft.id)
+        .getByRole("button")
+        .first()
+        .click()
+      await expect(page.getByRole("dialog")).toContainText("没有可用的审批人")
+      await expect(
+        page.getByRole("link", { name: "查看并审批", exact: true }),
+      ).toHaveCount(0)
+      await page.keyboard.press("Escape")
       await page.unroute(`**/orgs/${admin.org_id}/reviews`)
     }
     let nextId: string | undefined
@@ -352,16 +364,12 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       nextId = nextDraft.id
     }
     await page.goto("/reviews")
-    await expect(
-      page
-        .getByRole("listitem")
-        .filter({ has: page.locator(`a[href="/reviews/${draft.id}"]`) }),
-    ).toContainText(
+    await expect(queueRow(page, "profile", draft.id)).toContainText(
       reviewer === "manager"
         ? /3 项改动.*外部 AI（MCP） · 合成客户端/
         : /3 项改动.*网页提交/,
     )
-    await page.locator(`a[href="/reviews/${draft.id}"]`).click()
+    await openProfileReview(page, draft.id)
     await page.setViewportSize({ width: 390, height: 844 })
     const changes = page.getByRole("region", { name: "待审批变更项" })
     const promotionHint = "批准后将由「暂定」发布为「已确认」"
@@ -422,7 +430,11 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
         .getByRole("button", { name: "关闭", exact: true })
         .click()
     }
-    if (reviewer === "manager") {
+    // A 409 followed by a failed re-read: the latest read decides the copy.
+    for (const [status, copy] of [
+      [403, "你没有审批该申请的权限"],
+      [404, "该申请不存在或已撤回"],
+    ] as const) {
       await page.route(
         `**/reviews/${draft.id}/decisions`,
         (route) =>
@@ -434,15 +446,18 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
       )
       await page.route(
         `**/api/v1/orgs/${admin.org_id}/reviews/${draft.id}`,
-        (route) =>
-          route.fulfill({ status: 403, json: { detail: "你不是当前审批人" } }),
+        (route) => route.fulfill({ status, json: { detail: "不可用" } }),
         { times: 1 },
       )
       await page.getByRole("button", { name: "提交审批" }).click()
+      await expect(
+        page.getByRole("button", { name: "确认提交" }),
+      ).toBeDisabled()
+      await page
+        .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+        .check()
       await page.getByRole("button", { name: "确认提交" }).click()
-      await expect(page.getByRole("alert")).toContainText(
-        "内容已更新，请刷新查看",
-      )
+      await expect(page.getByRole("alert")).toHaveText(new RegExp(`^${copy}`))
       await expect(decision(1, "批准")).toHaveCount(0)
       await page.reload()
       await expect(decision(1, "批准")).toHaveAttribute("aria-pressed", "false")
@@ -465,6 +480,10 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
         await listGate
         await route.fulfill({ response })
       })
+    await expect(page.getByRole("button", { name: "确认提交" })).toBeDisabled()
+    await page
+      .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+      .check()
     await page.getByRole("button", { name: "确认提交" }).click()
     await expect(page.getByRole("status")).toContainText("审批已提交")
     if (nextId) {
@@ -472,11 +491,11 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
         await page
           .getByRole("link", { name: "返回待审批", exact: true })
           .click()
-        await expect(page.locator(`a[href="/reviews/${nextId}"]`)).toBeVisible()
-        await expect(
-          page.locator(`a[href="/reviews/${draft.id}"]`),
-        ).toHaveCount(0, { timeout: 1000 })
-        await page.locator(`a[href="/reviews/${nextId}"]`).click()
+        await expect(queueRow(page, "profile", nextId)).toBeVisible()
+        await expect(queueRow(page, "profile", draft.id)).toHaveCount(0, {
+          timeout: 1000,
+        })
+        await openProfileReview(page, nextId)
         await expect(
           page.getByRole("heading", { name: "画像审批" }),
         ).toBeVisible()
@@ -490,7 +509,6 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     }
     if (reviewer === "admin") {
       await page.setViewportSize({ width: 1280, height: 900 })
-      await page.getByRole("link", { name: "组织", exact: true }).click()
       await page.getByRole("link", { name: "员工", exact: true }).click()
       await page.getByRole("link", { name: "合成员工", exact: true }).click()
       await page.getByRole("tab", { name: "证据与历史", exact: true }).click()
@@ -674,6 +692,7 @@ test("historical mcp requests stay readable on review detail", async ({
         owner_reviewed: true,
         item_count: 1,
         can_decide: true,
+        revision: 1,
       },
     ],
   } satisfies PendingReviews
@@ -727,7 +746,7 @@ test("historical mcp requests stay readable on review detail", async ({
   await page.goto("/reviews")
   await expect(page.getByText(/外部 AI（MCP）/)).toBeVisible()
   await expect(page.getByText(/合成历史客户端/)).toBeVisible()
-  await page.locator(`a[href="/reviews/${requestId}"]`).click()
+  await openProfileReview(page, requestId)
   await expect(page.getByText(/外部助手（MCP）/)).toBeVisible()
   await expect(page.getByText(/合成历史客户端/)).toBeVisible()
 })

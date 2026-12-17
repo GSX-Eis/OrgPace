@@ -36,11 +36,11 @@ test("demo admin sees all employees, filters, searches and paginates", async ({
   await expect(
     page.getByRole("link", { name: "人员", exact: true }),
   ).toHaveCount(0)
-  await page.getByRole("button", { name: "档案字段", exact: true }).click()
+  await page.getByRole("button", { name: "能力画像字段", exact: true }).click()
   await expect(
     page
       .getByRole("dialog")
-      .getByRole("heading", { name: "档案字段", exact: true }),
+      .getByRole("heading", { name: "能力画像字段", exact: true }),
   ).toBeVisible()
   await page
     .getByRole("dialog")
@@ -91,8 +91,7 @@ test("platform manager sees only their department", async ({ page }) => {
     const path = new URL(request.url()).pathname
     if (path.endsWith("/profile")) profileRequests.push(path)
   })
-  await page.getByRole("link", { name: "组织", exact: true }).click()
-  await page.getByRole("link", { name: "我的团队", exact: true }).click()
+  await page.getByRole("link", { name: "员工", exact: true }).click()
   await expect(page.getByText("共 3 名员工")).toBeVisible()
   await expect(page.locator("tbody tr")).toHaveCount(3)
   await expect(
@@ -193,7 +192,7 @@ test("platform manager sees only their department", async ({ page }) => {
   await expect(ungraded.getByText("已确认", { exact: true })).toHaveCount(0)
   const disputed = capabilities.filter({ hasText: "故障排查" })
   await expect(disputed).toContainText("可独立完成")
-  await expect(disputed).toContainText("存在争议")
+  await expect(disputed).toContainText("申诉中")
   await expect(capabilities).toHaveCount(3)
   await expect(preview.getByText("历史能力", { exact: true })).toHaveCount(0)
   expect(subjectRequests()).toHaveLength(1)
@@ -276,7 +275,10 @@ test("employee lands on own profile and cannot read a colleague", async ({
   const [manager] = await memberships.json()
   await logInUser(page, "employee.platform@demo.example.com", password)
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page
+    .getByRole("navigation", { name: "空间导航" })
+    .getByRole("link", { name: "我的能力画像", exact: true })
+    .click()
   await expect(page).toHaveURL(/\/employees\/[^/]+$/)
   await expect(
     page.getByRole("heading", { name: "张伟", exact: true }),
@@ -285,7 +287,7 @@ test("employee lands on own profile and cannot read a colleague", async ({
     page.getByRole("link", { name: "员工", exact: true }),
   ).toHaveCount(0)
   await page.goto(`/employees/${manager.employee_id}`)
-  await expect(page.getByText("未找到该员工或你没有权限查看")).toBeVisible()
+  await expect(page.getByText("部门隔离 · 无查看权限")).toBeVisible()
 })
 
 test("user without memberships sees the empty organization state", async ({
@@ -353,9 +355,13 @@ test("organization switch updates navigation and scopes requests", async ({
   await page.getByRole("combobox", { name: "切换企业" }).click()
   await page.getByRole("option", { name: "测试组织 2" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  const ownProfile = page
+    .getByRole("navigation", { name: "空间导航" })
+    .getByRole("link", { name: "我的能力画像", exact: true })
+  await expect(ownProfile).toHaveAttribute("href", "/employees/own-employee")
+  await ownProfile.click()
   await expect(page).toHaveURL(/\/employees\/own-employee$/)
-  await expect(page.getByText("未找到该员工或你没有权限查看")).toBeVisible()
+  await expect(page.getByText("员工不存在（404）")).toBeVisible()
   await expect(
     page.getByRole("link", { name: "员工", exact: true }),
   ).toHaveCount(0)
@@ -425,7 +431,7 @@ test("setup administrator appears only in account-only mode without a detail lin
   ).toHaveCount(0)
 })
 
-test("unmatched Jira dialog links an account to the selected employee", async ({
+test("unmatched external account dialog links an account to the selected employee", async ({
   page,
   request,
 }) => {
@@ -448,9 +454,9 @@ test("unmatched Jira dialog links an account to the selected employee", async ({
     ).ok(),
   ).toBeTruthy()
   await page.goto("/employees")
-  await page.getByRole("button", { name: /\d+ 个 Jira 账号未匹配/ }).click()
+  await page.getByRole("button", { name: /\d+ 个外部账号未匹配/ }).click()
   const unmatched = page.getByRole("dialog", {
-    name: "未匹配 Jira 账号",
+    name: "未匹配外部账号",
     exact: true,
   })
   await unmatched

@@ -52,7 +52,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
     cap = card.allocation_cap_percent
     lines = [
         tr(
-            "{capability} · {start} 至 {end} · 常规配额 {cap}% / 弹性空间 {elastic}%",
+            "{capability} · {start} 至 {end} · 平时最多排 {cap}%，赶工最多再加 {elastic}%",
             capability=card.capability_name,
             start=card.window_start,
             end=card.window_end,
@@ -74,7 +74,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
                 and row.elastic_headroom_percent is not None
             ):
                 load += tr(
-                    "（常规配额已用 {reg_used}%/余量 {reg_headroom}% · 弹性空间已用 {el_used}%/余量 {el_headroom}%）",
+                    "（平时已用 {reg_used}%/余量 {reg_headroom}% · 赶工已用 {el_used}%/余量 {el_headroom}%）",
                     reg_used=row.regular_used_percent,
                     reg_headroom=row.regular_headroom_percent,
                     el_used=row.elastic_used_percent,
@@ -91,7 +91,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
                 )
         start = row.earliest_start_date or tr(
             {
-                "needs_confirmation": "待目标部门确认",
+                "needs_confirmation": "待对应部门确认",
                 "cannot_do": "近期暂无空档",
             }.get(row.conclusion, "待排期确认")
         )
@@ -131,7 +131,7 @@ def feasibility_text(card: s.FeasibilityCard) -> str:
     ):
         lines.append(
             tr(
-                "提示：预测基线由系统基于历史排期与在途工作自动估算；动用弹性空间需目标部门经理最终确认。"
+                "提示：预测负荷由系统根据历史排期自动估算；用到赶工额度需对应部门经理最终确认。"
             )
         )
     return "\n".join(lines)
@@ -197,30 +197,6 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
         return message.text, []
     if isinstance(message, s.FeasibilityCard):
         return feasibility_text(message), []
-    if isinstance(message, s.ProjectDraftCard):
-        lines = [tr("项目草稿：{title}", title=message.project.title)]
-        lines.extend(
-            tr("{label}：{value}", label=field.label, value=field.value)
-            for field in message.fields
-        )
-        # Leave room for the link within Feishu's card text budget.
-        if len("\n\n".join(lines)) > 2500:
-            lines[2:] = [
-                tr(
-                    "{label}：{value}",
-                    label=field.label,
-                    value=field.value.splitlines()[0][:90],
-                )
-                for field in message.fields[1:]
-            ]
-        if message.web_link:
-            lines.append(
-                tr(
-                    "在网页核对并确认：{url}",
-                    url=f"{settings.FRONTEND_HOST.rstrip('/')}{message.web_link}",
-                )
-            )
-        return "\n\n".join(lines), []
     if isinstance(message, s.CapacityCard):
         questions = "\n".join(message.questions)
         fields = "\n".join(
@@ -411,6 +387,8 @@ def render(message: s.Message) -> tuple[str, list[dict[str, JsonValue]]]:
             )
         if len(text) > 12000:
             return tr("预览内容较长，请在网页查看完整内容并确认提交。"), []
+    elif isinstance(message, (s.PlanChangeCard, s.PlanCompareCard)):
+        return tr("计划草稿调整仅限网页端查看与确认。"), []
     else:
         status = LABELS.get(message.status, message.status)
         text = (

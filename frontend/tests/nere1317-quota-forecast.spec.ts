@@ -105,17 +105,19 @@ test("NERE-1317：默认配额设置与团队负荷预测基线展示及例外�
   const capInput = page.getByLabel("员工默认建议分配上限（配额 %）")
   await expect(capInput).toHaveValue("70")
   await expect(
-    page.getByText("预留弹性空间：30%（用于临时/紧急外部需求）"),
+    page.getByText("预留赶工额度：30%（用于临时/紧急外部需求）"),
   ).toBeVisible()
   await capInput.fill("65")
   await expect(
-    page.getByText("预留弹性空间：35%（用于临时/紧急外部需求）"),
+    page.getByText("预留赶工额度：35%（用于临时/紧急外部需求）"),
   ).toBeVisible()
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await expect(page.getByText("65% / 35%")).toBeVisible()
 
   await capInput.fill("70")
+  await page.getByTestId("policy-write-gate-confirm").check()
   await page.getByRole("button", { name: "保存设置", exact: true }).click()
   await expect(page.getByRole("status")).toContainText("负荷与需求规则已保存")
   await expect(page.getByText("70% / 30%")).toBeVisible()
@@ -125,14 +127,14 @@ test("NERE-1317：默认配额设置与团队负荷预测基线展示及例外�
   const table = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
   const e1Row = table.getByRole("row").filter({ hasText: "吴一" })
   await e1Row.getByRole("button", { name: "设置", exact: true }).click()
-  const editDrawer = page.getByRole("dialog", { name: "设置周投入 · 吴一" })
+  const editDrawer = page.getByRole("dialog", { name: "设置周负荷 · 吴一" })
   await editDrawer.getByLabel("其他工作占比（%）").fill("90")
   await editDrawer.getByRole("button", { name: "确认设置" }).click()
   await expect(editDrawer).toBeHidden()
 
-  // 本周为正式确认 90% / 100%（突破常规上限动用弹性 20%），第 1..7 周按系统默认周延续系数 0.65 逐周衰减：60%、40%、25%、15%、10%、5%、5%
+  // 本周为正式确认 90% / 100%（突破常规上限赶工额度 20%），第 1..7 周按系统默认周延续系数 0.65 逐周衰减：60%、40%、25%、15%、10%、5%、5%
   await expect(e1Row.getByText("90% / 100%", { exact: true })).toHaveCount(1)
-  await expect(e1Row.getByText("动用弹性 20%", { exact: true })).toHaveCount(1)
+  await expect(e1Row.getByText("赶工额度 20%", { exact: true })).toHaveCount(1)
   await expect(e1Row.getByText("预测基线", { exact: true })).toHaveCount(7)
   await expect(e1Row.getByText("预计 60% / 70%", { exact: true })).toHaveCount(
     1,
@@ -153,7 +155,7 @@ test("NERE-1317：默认配额设置与团队负荷预测基线展示及例外�
     .first()
   await futureCell.click()
   const detailsDrawer = page.getByRole("dialog", { name: "负荷明细 · 吴一" })
-  await expect(detailsDrawer).toContainText("常规配额上限 70% · 弹性空间 30%")
+  await expect(detailsDrawer).toContainText("常规配额上限 70% · 赶工额度 30%")
   await expect(detailsDrawer).toContainText(
     "来源：周延续系数 0.65（系统默认）：基于近 1 周已确认均值 90%逐周衰减",
   )

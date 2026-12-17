@@ -21,6 +21,7 @@ ALLOW = frozenset({"models", "calendar", "workload_weeks", "settings", "forecast
 WORKER_COLLAB_ALLOW = frozenset(
     {
         "app.domains.collab.commit_gate.expire_patches",
+        "app.domains.collab.rt_feedback.evaluate_rt_feedback_for_org",
         "app.domains.collab.tracking.refresh_tracking_for_org",
     }
 )
@@ -73,14 +74,18 @@ def scan_import_violations(app_dir: Path) -> list[str]:
     return sorted(set(errs))
 
 
+_COLLAB_FK_ALLOWLIST = frozenset({("bot_session", "collab_goal")})
+
+
 def scan_foreign_key_violations(md: MetaData) -> list[str]:
-    """Ensure no non-collab (including all L0) table holds a foreign key to collab_*."""
+    """Ensure no non-collab (except allowlisted L3->L2 refs) holds a FK to collab_*."""
     return sorted(
         f"{t.name}->{k.target_fullname.split('.')[0]}"
         for t in md.tables.values()
         if not t.name.startswith("collab_")
         for k in t.foreign_keys
         if k.target_fullname.startswith("collab_")
+        and (t.name, k.target_fullname.split(".")[0]) not in _COLLAB_FK_ALLOWLIST
     )
 
 

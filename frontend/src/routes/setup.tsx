@@ -75,7 +75,7 @@ function Initialize() {
       (detail === "初始化链接无效或已过期，请联系部署人员重新获取" || // i18n-ignore: 匹配后端返回的中文初始化链接失效提示
         detail.toLowerCase().includes("initialization link")))
   return (
-    <AuthLayout>
+    <AuthLayout showLanguageSwitch>
       <header className="mb-5 flex items-center gap-3 border-b border-surface-border pb-4">
         <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
           <Building2 className="size-5" aria-hidden="true" />

@@ -23,6 +23,7 @@ from app.domains.org.models import (
     Organization,
 )
 from app.domains.work.models import Task
+from app.worker.enqueue import defer_rt_feedback
 
 _CSV_DONE_STATUSES = frozenset(
     {"done", "completed", "closed", "完成", "已完成", "已关闭"}
@@ -177,6 +178,7 @@ def refresh_tracking_for_org(
     task_owners = _load_task_owner_employees(session, org_id, tasks_by_id)
 
     updated = 0
+    rt_alerts: list[tuple[CollabCommitment, CommitmentTrackingState]] = []
     for row in commitments:
         task = (
             tasks_by_id.get(row.linked_task_id)
@@ -199,6 +201,20 @@ def refresh_tracking_for_org(
             row.tracking_changed_at = eff_now
             session.add(row)
             updated += 1
+            cts = CommitmentTrackingState
+            if new_state in (cts.OVERDUE, cts.HANDED_OVER):
+                rt_alerts.append((row, new_state))
     if updated:
         session.flush()
+    for row, state in rt_alerts:
+        is_ov = state == CommitmentTrackingState.OVERDUE
+        k = "tracking_overdue" if is_ov else "tracking_handed_over"
+        pl: dict[str, object] = {"commitment_id": str(row.id)}
+        pl["work_id"] = str(row.work_id)
+        if is_ov or current_date > row.end_date:
+            pl["delay_days"] = max(1, (current_date - row.end_date).days)
+        tid = row.linked_task_id
+        if not is_ov and tid is not None and (to_e := task_owners.get(tid)) is not None:
+            pl["new_employee_id"] = str(to_e)
+        defer_rt_feedback(session, org_id, k, row.employee_id, pl)
     return updated

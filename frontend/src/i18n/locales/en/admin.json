@@ -12,14 +12,20 @@
     "copyManual": "Please copy manually",
     "all": "All"
   },
+  "permissionBoundary": {
+    "spaceBadge": "Org Admin Space · Low-Frequency Config",
+    "description": "This page belongs to the Org Admin low-frequency configuration space and is restricted to organization administrators. Your daily workspace remains unaffected.",
+    "readOnlyDictionaryHint": "To view the read-only Capability Dictionary, open the dictionary archive or visit My Profile.",
+    "backToDaily": "Back to Daily Workbench"
+  },
   "routes": {
-    "dataAiPageTitle": "Organization Settings - OrgPace",
-    "rulesPageTitle": "Skills & Rules - OrgPace",
+    "dataAiPageTitle": "Org Admin - OrgPace",
+    "rulesPageTitle": "Rules & Capability Dictionary - OrgPace",
     "rulesTabs": {
       "dictionary": "Capability Dictionary",
       "approval": "Approval Rules",
       "reminders": "Reminders",
-      "capacity": "Capacity & Demand Rules"
+      "capacity": "Workload & Demand Rules"
     }
   },
   "labels": {
@@ -84,7 +90,7 @@
   "employeesList": {
     "scopeTitle": "Scope",
     "scopes": {
-      "appeals": "Open disputes",
+      "appeals": "Open appeals",
       "roles": "Has admin role",
       "accountOnly": "Unlinked accounts"
     },
@@ -100,9 +106,9 @@
     "filterAllOption": "All {{title}}",
     "totalAndSelected": "{{total}} employees · {{selected}} selected",
     "departmentsError": "Failed to load department paths.",
-    "loadingAppeals": "Loading disputes...",
-    "appealsError": "Failed to load open disputes.",
-    "appealsHint": "Showing only employees on the current page with open disputes; paginate to see more.",
+    "loadingAppeals": "Loading appeals...",
+    "appealsError": "Failed to load open appeals.",
+    "appealsHint": "Showing only employees on the current page with open appeals; paginate to see more.",
     "loadingAccounts": "Loading employees and accounts..."
   },
   "unlinkedAccounts": {
@@ -303,7 +309,7 @@
     "empty": "No pending action items"
   },
   "disputes": {
-    "heading": "Appeals & Disputes",
+    "heading": "Appeals",
     "description": "Resolving an appeal does not edit the profile directly; if reopened, the employee's revised submission still goes through normal review.",
     "pendingCount": "{{count}} pending appeal(s)",
     "itemAriaLabel": "Pending appeal",
@@ -313,7 +319,13 @@
     "resolutionLabel": "Resolution Note",
     "resolutionAriaLabel": "Resolution note",
     "uphold": "Uphold Decision",
-    "reopen": "Allow Resubmission"
+    "reopen": "Allow Resubmission",
+    "diffHeading": "Appealed item before and after the decision",
+    "before": "Before the decision",
+    "after": "After the decision (appealed)",
+    "feedback": "Employee feedback before approval: {{text}}",
+    "reasonPrivacyNote": "The resolution note is stored in the appeal record and can be read by the appealing employee, organization admins, the original reviewer and the manager they acted for. The audit log records only the resolution action, not the note text. The note is never written to a capability profile or evaluation.",
+    "confirmLabel": "I have checked the before/after comparison and the appeal reason, and confirm this resolution"
   },
   "integrationCard": {
     "defaultAction": "Configure",

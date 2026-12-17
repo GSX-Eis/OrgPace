@@ -171,3 +171,64 @@ def test_worker_migration_roundtrip(db: Session, migration_engine: Engine) -> No
     finally:
         migrate(migration_engine, "upgrade", "head")
     assert "procrastinate_jobs" in inspect(engine).get_table_names()
+
+
+def test_defer_rt_feedback_succeeds_under_open_async_worker_app(
+    db: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """NERE-1998: sync defer_rt_feedback inside an active open_async worker must not raise TypeError."""
+    from uuid import uuid4
+
+    from app.worker.enqueue import defer_rt_feedback
+
+    db.rollback()
+    monkeypatch.setattr(app.periodic_registry, "periodic_tasks", {})
+    org_id, emp_id = uuid4(), uuid4()
+    payload = {"commitment_id": str(uuid4()), "work_id": str(uuid4())}
+
+    def _enqueue_and_check(*, commit: bool) -> int:
+        with Session(engine) as session:
+            defer_rt_feedback(session, org_id, "tracking_handed_over", emp_id, payload)
+            count = session.execute(
+                text(
+                    "SELECT count(*) FROM procrastinate_jobs "
+                    "WHERE task_name = 'collab.evaluate_rt_feedback' "
+                    "AND args->>'org_id' = :org "
+                    "AND args->>'trigger_kind' = 'tracking_handed_over'"
+                ),
+                {"org": str(org_id)},
+            ).scalar_one()
+            if commit:
+                session.commit()
+            else:
+                session.rollback()
+            return int(count)
+
+    async def _run() -> tuple[int, int]:
+        async with app.open_async():
+            rolled = await asyncio.to_thread(_enqueue_and_check, commit=False)
+            committed = await asyncio.to_thread(_enqueue_and_check, commit=True)
+            return rolled, committed
+
+    try:
+        with caplog.at_level("WARNING"):
+            in_tx_before_rollback, in_tx_before_commit = asyncio.run(_run())
+        assert in_tx_before_rollback == 1
+        assert in_tx_before_commit == 1
+        assert "TypeError" not in caplog.text
+        persisted = db.execute(
+            text(
+                "SELECT count(*) FROM procrastinate_jobs "
+                "WHERE task_name = 'collab.evaluate_rt_feedback' "
+                "AND args->>'org_id' = :org "
+                "AND args->>'trigger_kind' = 'tracking_handed_over'"
+            ),
+            {"org": str(org_id)},
+        ).scalar_one()
+        assert persisted == 1
+    finally:
+        db.execute(
+            text("DELETE FROM procrastinate_jobs WHERE args->>'org_id' = :org"),
+            {"org": str(org_id)},
+        )
+        db.commit()

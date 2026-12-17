@@ -248,13 +248,15 @@ for (const username of ["manager.platform", "employee.platform"]) {
       page.getByRole("link", { name: "人员", exact: true }),
     ).toHaveCount(0)
     await page.goto("/admin/identities")
-    await expect(page).toHaveURL(
-      username.startsWith("manager")
-        ? "/employees?filter=identities"
-        : "/assistant",
-    )
+    await expect(page).toHaveURL("/employees?filter=identities")
+    if (username.startsWith("employee")) {
+      // Employees stay on /employees with the migration banner and a boundary card, and see no identity data.
+      await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
+      await expect(page.getByTestId("admin-permission-boundary")).toBeVisible()
+      await expect(page.getByRole("table")).toHaveCount(0)
+    }
     await expect(
-      page.getByRole("dialog", { name: "未匹配 Jira 账号", exact: true }),
+      page.getByRole("dialog", { name: "未匹配外部账号", exact: true }),
     ).toHaveCount(0)
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem("current_org_id")))

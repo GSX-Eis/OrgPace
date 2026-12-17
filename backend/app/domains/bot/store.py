@@ -2,11 +2,12 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import JsonValue
-from sqlalchemy import false, func
+from sqlalchemy import false, func, update
 from sqlmodel import Session, col, select
 
 from app.authz.policies import employee_scope_clause
@@ -110,6 +111,7 @@ def create_session(
     channel: Literal["web", "telegram", "feishu", "wecom", "slack"] = "web",
     external_chat_id: str | None = None,
     bot_identity: str | None = None,
+    goal_id: UUID | None = None,
 ) -> BotSession:
     if principal.employee_id is None:
         raise BotSessionNotFound()
@@ -117,6 +119,7 @@ def create_session(
     row = BotSession(
         org_id=principal.org_id,
         employee_id=principal.employee_id,
+        goal_id=goal_id,
         channel=channel,
         external_chat_id=external_chat_id,
         bot_identity=bot_identity,
@@ -125,6 +128,31 @@ def create_session(
     db.commit()
     db.refresh(row)
     return row
+
+
+def get_or_create_goal_session(
+    db: Session, principal: Principal, goal_id: UUID
+) -> BotSession:
+    if principal.employee_id is None:
+        raise BotSessionNotFound()
+    visible_employee(db, principal, principal.employee_id)
+    from app.domains.collab.queries import require_goal_plan_access
+
+    require_goal_plan_access(principal, db, goal_id)
+    row = db.exec(
+        select(BotSession)
+        .where(
+            BotSession.org_id == principal.org_id,
+            col(BotSession.employee_id) == principal.employee_id,
+            col(BotSession.channel) == "web",
+            BotSession.goal_id == goal_id,
+        )
+        .order_by(col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
+        .limit(1)
+    ).first()
+    if row is not None:
+        return row
+    return create_session(db, principal, channel="web", goal_id=goal_id)
 
 
 def get_session(
@@ -143,6 +171,10 @@ def get_session(
     if row is None:
         raise BotSessionNotFound()
     visible_employee(db, principal, row.employee_id)
+    if row.goal_id is not None:
+        from app.domains.collab.queries import require_goal_plan_access
+
+        require_goal_plan_access(principal, db, row.goal_id)
     return row
 
 
@@ -167,24 +199,17 @@ def _session_legacy_sensitive(
     return False
 
 
-def _extract_collab_card(pl: object, cid: str) -> Mapping[str, Any] | None:
-    if not isinstance(pl, Mapping):
-        return None
-    raw, key = pl.get("messages"), ("capacity_card", "collab_patch", cid)
-    for m in reversed(raw if isinstance(raw, list) else [pl]):
-        if (
-            isinstance(m, Mapping)
-            and (m.get("type"), m.get("kind"), m.get("card_id")) == key
-        ):
-            return m
-    return None
+_CardEx = tuple[
+    UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None, bool
+]
+_CardHit = tuple[UUID, UUID, MessagePublic, Mapping[str, Any], Mapping[str, Any] | None]
 
 
-def resolve_collab_draft_card(
-    db: Session, principal: Principal, card_id: UUID
-) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
+def _scoped_collab_cards_ex(
+    db: Session, principal: Principal, card_id: UUID | None = None
+) -> list[_CardEx]:
     if principal.employee_id is None:
-        return None
+        return []
     od = (col(BotSession.last_activity_at).desc(), col(BotSession.id).desc())
     q = (
         select(BotSession.id)
@@ -194,33 +219,147 @@ def resolve_collab_draft_card(
         )
         .order_by(*od)
     )
-    current = session_scope(db, principal)
-    cid = str(card_id)
-    best: tuple[datetime, UUID, Mapping[str, Any], Mapping[str, Any] | None] | None = (
-        None
-    )
+    current, by_c = session_scope(db, principal), dict[UUID, _CardEx]()
     for sid in db.exec(q).all():
         try:
             session = get_session(db, principal, sid)
             messages = messages_for(db, session)
-            legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+            leg = _session_legacy_sensitive(db, session, messages, current)
         except SessionNotFound, SecretUnavailable, ValueError:
             continue
         for m in reversed(messages):
             if m.role != "assistant" or not isinstance(m.payload, dict):
                 continue
-            if scope_shrank(
-                m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
-            ):
+            if scope_shrank(m.payload.get("scope"), current, legacy_sensitive=leg):
                 continue
-            if (card := _extract_collab_card(m.payload, cid)) is not None:
-                raw_pl = m.payload.get("collab_draft_payloads")
-                d_pl = raw_pl.get(cid) if isinstance(raw_pl, Mapping) else None
-                draft_pl = d_pl if isinstance(d_pl, Mapping) else None
-                if best is None or (m.created_at, m.id) > best[:2]:
-                    best = (m.created_at, m.id, card, draft_pl)
-                break
-    return None if best is None else (best[2], best[3])
+            raw_pl = m.payload.get("collab_draft_payloads")
+            items = m.payload.get("messages")
+            for c in reversed(items if isinstance(items, list) else [m.payload]):
+                if not isinstance(c, Mapping) or (c.get("type"), c.get("kind")) != (
+                    "capacity_card",
+                    "collab_patch",
+                ):
+                    continue
+                try:
+                    cid = UUID(str(c.get("card_id")))
+                except ValueError:
+                    continue
+                if card_id is not None and cid != card_id:
+                    continue
+                d_pl = raw_pl.get(str(cid)) if isinstance(raw_pl, Mapping) else None
+                if (p := by_c.get(cid)) is None or (m.created_at, m.id) > (
+                    p[2].created_at,
+                    p[2].id,
+                ):
+                    pl = d_pl if isinstance(d_pl, Mapping) else None
+                    by_c[cid] = (sid, cid, m, c, pl, leg)
+    return sorted(by_c.values(), key=lambda x: (x[2].created_at, x[2].id), reverse=True)
+
+
+def _scoped_collab_cards(
+    db: Session, principal: Principal, card_id: UUID | None = None
+) -> list[_CardHit]:
+    return [x[:5] for x in _scoped_collab_cards_ex(db, principal, card_id)]
+
+
+def resolve_collab_draft_card(
+    db: Session, principal: Principal, card_id: UUID
+) -> tuple[Mapping[str, Any], Mapping[str, Any] | None] | None:
+    hits = _scoped_collab_cards(db, principal, card_id)
+    return (hits[0][3], hits[0][4]) if hits else None
+
+
+def resolve_collab_draft_card_with_scope(
+    db: Session, principal: Principal, card_id: UUID
+) -> (
+    tuple[Mapping[str, Any], Mapping[str, Any] | None, dict[str, JsonValue] | None]
+    | None
+):
+    if not (hits := _scoped_collab_cards_ex(db, principal, card_id)):
+        return None
+    _, _, m, c, d, leg = hits[0]
+    raw_s = m.payload.get("scope") if isinstance(m.payload, Mapping) else None
+    scp = (
+        dict(raw_s)
+        if isinstance(raw_s, Mapping)
+        else ({"legacy_sensitive": True} if leg else None)
+    )
+    if scp is not None and leg:
+        scp.setdefault("legacy_sensitive", True)
+    return (c, d, cast(dict[str, JsonValue] | None, scp))
+
+
+def list_unsubmitted_collab_drafts(
+    db: Session, principal: Principal
+) -> list[tuple[UUID, UUID, datetime, Mapping[str, Any], Mapping[str, Any]]]:
+    """Return latest scoped collab draft cards."""
+    return [
+        (sid, cid, m.created_at, c, d)
+        for sid, cid, m, c, d in _scoped_collab_cards(db, principal)
+        if d is not None
+    ]
+
+
+def bind_session_goal(
+    db: Session, principal: Principal, card_id: UUID, goal_id: UUID
+) -> UUID | None:
+    """Atomically bind owning BotSession to materialized goal_id if unset or matching."""
+    if not (hits := _scoped_collab_cards(db, principal, card_id)):
+        return None
+    sid = hits[0][0]
+    stmt = (
+        update(BotSession)
+        .where(
+            col(BotSession.org_id) == principal.org_id,
+            col(BotSession.id) == sid,
+            (col(BotSession.goal_id).is_(None)) | (col(BotSession.goal_id) == goal_id),
+        )
+        .values(goal_id=goal_id)
+        .returning(col(BotSession.id))
+    )
+    return db.execute(stmt).scalar_one_or_none()
+
+
+def _displaced_goal_ids(payload: dict[str, Any]) -> set[UUID] | None:
+    """Goal IDs disclosed by plan cards in a payload; ``None`` if malformed (fail closed)."""
+    out: set[UUID] = set()
+    raw = payload.get("messages")
+    for card in raw if isinstance(raw, list) else ():
+        if not (isinstance(card, dict) and card.get("type") == "plan_change_card"):
+            continue
+        try:
+            out.update(
+                UUID(str(d["goal_id"])) for d in card.get("displaced_projects") or ()
+            )
+        except KeyError, TypeError, ValueError:
+            return None
+    return out
+
+
+def _messages_with_lost_projects(
+    db: Session,
+    principal: Principal,
+    messages: list[MessagePublic],
+    current: dict[str, JsonValue],
+    legacy_sensitive: bool,
+) -> set[int]:
+    """Indexes of stored plan cards naming a project the principal can no longer see."""
+    from app.domains.collab import outputs
+    from app.domains.collab.policy import VisibilityMode
+
+    per_msg: dict[int, set[UUID] | None] = {
+        i: _displaced_goal_ids(m.payload)
+        for i, m in enumerate(messages)
+        if m.role == "assistant"
+        and isinstance(m.payload, dict)
+        and not scope_shrank(
+            m.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+        )
+    }
+    every = {g for gs in per_msg.values() if gs for g in gs}
+    vis = VisibilityMode(str(current["collab_visibility_mode"]))
+    seen = outputs.visible_goal_ids(principal, db, every, vis=vis)
+    return {i for i, gs in per_msg.items() if gs is None or not gs <= seen}
 
 
 def list_messages(
@@ -233,20 +372,111 @@ def list_messages(
     # when a legacy scope can actually depend on it.
     legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
     confirmed_card_ids: set[str] = set()
-    for message in messages:
+    cancelled_card_ids: set[str] = set()
+    selected_plan_options: dict[str, str] = {}
+    lost_projects = _messages_with_lost_projects(
+        db, principal, messages, current, legacy_sensitive
+    )
+    for idx, message in enumerate(messages):
         if message.role != "assistant" or not isinstance(message.payload, dict):
             continue
         previous = message.payload.get("scope")
-        if scope_shrank(previous, current, legacy_sensitive=legacy_sensitive):
+        if idx in lost_projects or scope_shrank(
+            previous, current, legacy_sensitive=legacy_sensitive
+        ):
             message.payload = {"messages": [{"type": "text", "text": tr(HIDDEN_REPLY)}]}
         else:
             message.payload.pop("scope", None)
             message.payload.pop("collab_draft_payloads", None)
+            message.payload.pop("plan_patch_payloads", None)
             confirmed_id = message.payload.pop("confirmed_card_id", None)
             if isinstance(confirmed_id, str):
                 confirmed_card_ids.add(confirmed_id)
-    _refresh_request_cards(db, principal, messages, confirmed_card_ids)
+                opt_key = message.payload.pop("confirmed_option_key", None)
+                if isinstance(opt_key, str):
+                    selected_plan_options[confirmed_id] = opt_key
+            else:
+                message.payload.pop("confirmed_option_key", None)
+            cancelled_id = message.payload.pop("cancelled_card_id", None)
+            if isinstance(cancelled_id, str):
+                cancelled_card_ids.add(cancelled_id)
+    _refresh_request_cards(
+        db,
+        principal,
+        messages,
+        confirmed_card_ids,
+        cancelled_card_ids,
+        selected_plan_options,
+    )
     return messages
+
+
+def resolve_plan_patch_card(
+    db: Session,
+    principal: Principal,
+    session_id: UUID,
+    card_id: UUID,
+    *,
+    goal_id: UUID,
+) -> tuple[BotSession, dict[str, Any]]:
+    session = get_session(db, principal, session_id, lock=True)
+    if session.channel != "web":
+        raise HTTPException(
+            403, tr("计划起草与局部修改确认仅限网页端操作，请前往网页处理。")
+        )
+    if session.goal_id != goal_id:
+        raise HTTPException(403, tr("会话与当前计划不匹配"))
+    messages = messages_for(db, session)
+    current = session_scope(db, principal)
+    legacy_sensitive = _session_legacy_sensitive(db, session, messages, current)
+    cid_str, gid_str = str(card_id), str(goal_id)
+    target_pl: dict[str, Any] | None = None
+    lost = _messages_with_lost_projects(
+        db, principal, messages, current, legacy_sensitive
+    )
+    for idx in reversed(range(len(messages))):
+        message = messages[idx]
+        if message.role != "assistant" or not isinstance(message.payload, dict):
+            continue
+        if message.payload.get("confirmed_card_id") == cid_str or (
+            message.payload.get("cancelled_card_id") == cid_str
+        ):
+            raise HTTPException(409, tr("该确认卡已处理，请勿重复操作"))
+        if (
+            scope_shrank(
+                message.payload.get("scope"), current, legacy_sensitive=legacy_sensitive
+            )
+            or idx in lost
+        ):
+            continue
+        raw_pl = message.payload.get("plan_patch_payloads")
+        if isinstance(raw_pl, dict) and isinstance(
+            raw_card_pl := raw_pl.get(cid_str), dict
+        ):
+            raw_msgs = message.payload.get("messages")
+            vis_card = (
+                next(
+                    (
+                        m
+                        for m in raw_msgs
+                        if isinstance(m, dict) and m.get("card_id") == cid_str
+                    ),
+                    None,
+                )
+                if isinstance(raw_msgs, list)
+                else None
+            )
+            if (
+                raw_card_pl.get("goal_id") != gid_str
+                or not isinstance(vis_card, dict)
+                or vis_card.get("goal_id") != gid_str
+            ):
+                raise HTTPException(403, tr("确认卡与当前计划不匹配"))
+            target_pl = dict(raw_card_pl)
+            break
+    if target_pl is None:
+        raise HTTPException(404, tr("未找到该计划修改确认卡"))
+    return session, target_pl
 
 
 def _refresh_request_cards(
@@ -254,11 +484,16 @@ def _refresh_request_cards(
     principal: Principal,
     messages: list[MessagePublic],
     confirmed_card_ids: set[str] | None = None,
+    cancelled_card_ids: set[str] | None = None,
+    selected_plan_options: dict[str, str] | None = None,
 ) -> None:
     confirmed = confirmed_card_ids or set()
+    cancelled = cancelled_card_ids or set()
+    sel_opts = selected_plan_options or {}
     cards: list[tuple[UUID, dict[str, JsonValue]]] = []
     review_cards: list[tuple[UUID, dict[str, JsonValue]]] = []
     edit_cards: list[tuple[UUID, dict[str, JsonValue]]] = []
+    plan_cards: list[dict[str, JsonValue]] = []
     for message in messages:
         if message.role != "assistant" or not isinstance(message.payload, dict):
             continue
@@ -285,6 +520,8 @@ def _refresh_request_cards(
                     id_value = card.get("employee_id")
                     if isinstance(id_value, str):
                         edit_cards.append((UUID(id_value), card))
+                case "plan_change_card" | "plan_compare_card":
+                    plan_cards.append(card)
                 case _:
                     continue
     if cards:
@@ -451,6 +688,16 @@ def _refresh_request_cards(
             else:
                 seen_edit.add(emp_id)
                 card.setdefault("status", "pending")
+    for card in plan_cards:
+        cid = str(card.get("card_id", ""))
+        if cid in confirmed:
+            card["status"] = "confirmed"
+            if cid in sel_opts and card.get("type") == "plan_compare_card":
+                card["selected_key"] = sel_opts[cid]
+            card["result"] = tr("已确认并应用修改")
+        elif cid in cancelled:
+            card["status"] = "cancelled"
+            card["result"] = tr("已取消本次修改")
 
 
 def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
@@ -479,7 +726,11 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
         "collab_visible_employee_ids": [
             str(emp.id)
             for emp in org_employees
-            if VisibilityPolicy.can_view_person_detail(
+            if (
+                principal.is_org_admin
+                or emp.employment_status == EmploymentStatus.ACTIVE
+            )
+            and VisibilityPolicy.can_view_person_detail(
                 principal,
                 mode=collab.visibility_mode,
                 employee_org_id=emp.org_id,

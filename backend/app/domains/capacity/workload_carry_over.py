@@ -1,6 +1,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -28,14 +29,17 @@ from app.domains.capacity.schemas import (
     CarryOverBatchItemPublic,
     CarryOverBatchPublic,
     CarryOverCommitInput,
+    CarryOverCommitItem,
     CarryOverPlanItem,
     CarryOverPreview,
     CarryOverRevertPreview,
     Via,
 )
 from app.domains.capacity.settings import require_enabled
+from app.domains.capacity.workload_weeks import snapshot_employee_weeks
 from app.domains.org.models import Department, Employee, EmploymentStatus
 from app.i18n import bilingual, tr
+from app.worker.enqueue import defer_rt_feedback
 
 
 def _manageable_employees(
@@ -98,6 +102,16 @@ def _carry_over_plan(
         confirmed_weeks_by_emp[row.employee_id].add(row.week_start)
         if row.employee_id not in latest_by_emp:
             latest_by_emp[row.employee_id] = row
+    stale_weeks_by_emp: dict[UUID, set[date]] = defaultdict(set)
+    for emp_id, wk in session.exec(
+        select(col(CapacityWeek.employee_id), col(CapacityWeek.week_start)).where(
+            CapacityWeek.org_id == org_id,
+            col(CapacityWeek.employee_id).in_(ids),
+            CapacityWeek.confirmed_at < cutoff,
+        )
+    ).all():
+        stale_weeks_by_emp[emp_id].add(wk)
+    emp_depts = _department_names(session, org_id, employees)
     plan: list[CarryOverPlanItem] = []
     skipped = 0
     for emp in employees:
@@ -115,6 +129,10 @@ def _carry_over_plan(
             CarryOverPlanItem(
                 employee_id=emp.id,
                 employee_name=emp.display_name,
+                department_name=emp_depts.get(emp.id),
+                before_state="stale"
+                if target in stale_weeks_by_emp[emp.id]
+                else "unconfirmed",
                 baseline_week_start=baseline.week_start,
                 target_week_start=target,
                 other_percent=baseline.other_percent,
@@ -309,6 +327,48 @@ def preview_carry_over_revert(
     )
 
 
+def _guard_target_weeks(
+    session: Session, org_id: UUID, items: list[CarryOverCommitItem]
+) -> None:
+    """Re-check live target-week load in the commit transaction (stale previews)."""
+    start = min(item.week_start for item in items)
+    num_weeks = (max(item.week_start for item in items) - start).days // 7 + 1
+    live = calendar.loads(
+        session, org_id, [item.employee_id for item in items], start, num_weeks
+    )
+    by_key = {(emp, w.week_start): w for emp, weeks in live.items() for w in weeks}
+    violations: list[dict[str, Any]] = []
+    held = False
+    for item in items:
+        wl = by_key.get((item.employee_id, item.week_start))
+        platform = wl.platform_percent if wl is not None else 0
+        capacity = wl.capacity_percent if wl is not None else 100
+        total = item.other_percent + platform
+        if item.other_percent > 100 or total > min(100, capacity):
+            violations.append(
+                {
+                    "employee_id": str(item.employee_id),
+                    "week_start": item.week_start.isoformat(),
+                    "other_percent": item.other_percent,
+                    "platform_percent": platform,
+                    "total_percent": total,
+                    "capacity_percent": capacity,
+                }
+            )
+        held = held or (wl is not None and (wl.hold_percent > 0 or bool(wl.holds)))
+    if violations:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "over_capacity",
+                "message": tr("周总负荷不能超过 100% 或当周可用上限"),
+                "violations": violations,
+            },
+        )
+    if held:
+        raise HTTPException(409, "目标周存在待确认预占冲突，请刷新后重试")
+
+
 def commit_carry_over(
     principal: Principal,
     session: Session,
@@ -348,12 +408,23 @@ def commit_carry_over(
             or expected.other_percent != item.other_percent
         ):
             raise HTTPException(409, "部分周次已被确认或变更，请刷新后重试")
+    _guard_target_weeks(session, principal.org_id, body.items)
     batch = CapacityCarryOver(
         org_id=principal.org_id,
         created_by_user_id=principal.user_id,
     )
     session.add(batch)
     session.flush()
+    before_by_emp = {
+        item.employee_id: snapshot_employee_weeks(
+            session,
+            principal.org_id,
+            item.employee_id,
+            item.week_start,
+            item.week_start,
+        )
+        for item in body.items
+    }
     now = utc_now()
     saved_items: list[CapacityCarryOverItem] = []
     for item in body.items:
@@ -433,6 +504,23 @@ def commit_carry_over(
     refresh_org_forecasts(
         session, principal.org_id, employee_ids=[e.id for e in subjects]
     )
+    session.flush()
+    for item in body.items:
+        bw = before_by_emp[item.employee_id]
+        snap = bw.get(item.week_start.isoformat(), {})
+        prev = (
+            snap["other_percent"]
+            if snap.get("other_percent") is not None
+            else snap.get("forecast_other_percent")
+        )
+        if item.other_percent > (prev if isinstance(prev, int) else 0):
+            defer_rt_feedback(
+                session,
+                principal.org_id,
+                "load_change",
+                item.employee_id,
+                {"before_weeks": bw, "source": "carry_over"},
+            )
     creator_name = user_names(session, principal.org_id, {principal.user_id}).get(
         principal.user_id, tr("部门经理")
     )
@@ -491,6 +579,19 @@ def revert_carry_over(
             or subject.department_id not in principal.managed_department_ids
         ):
             raise CapacityForbidden()
+    before_by_emp: dict[UUID, dict[str, dict[str, int | str | None]]] = defaultdict(
+        dict
+    )
+    for item in items:
+        before_by_emp[item.employee_id].update(
+            snapshot_employee_weeks(
+                session,
+                principal.org_id,
+                item.employee_id,
+                item.week_start,
+                item.week_start,
+            )
+        )
     for item in items:
         current = session.exec(
             select(CapacityWeek).where(
@@ -536,6 +637,15 @@ def revert_carry_over(
         principal.org_id,
         employee_ids=list({item.employee_id for item in items}),
     )
+    session.flush()
+    for emp_id, bw in before_by_emp.items():
+        defer_rt_feedback(
+            session,
+            principal.org_id,
+            "load_change",
+            emp_id,
+            {"before_weeks": bw, "source": "carry_over_revert"},
+        )
     audit(
         principal,
         session,

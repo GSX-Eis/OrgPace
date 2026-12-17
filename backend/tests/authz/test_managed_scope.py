@@ -188,10 +188,14 @@ def test_manager_hierarchy_read_scope(
         assert {e["id"] for e in data["data"]} == expected
     for tenant_index, staff in enumerate(employees):
         for index, employee in enumerate(staff):
-            expected_status = (
-                200 if tenant_index == org_index and index in visible else 404
-            )
             for suffix in ("", "/profile", "/profile-versions", "/evidence"):
+                expected_status = (
+                    200
+                    if tenant_index == org_index and index in visible
+                    else 403
+                    if tenant_index == org_index and suffix in ("", "/profile")
+                    else 404
+                )
                 response = client.get(
                     f"{url}/employees/{employee.id}{suffix}", headers=auth
                 )
@@ -251,9 +255,15 @@ def test_scope_changes_on_next_request(
             "/profile-versions/1",
             "/evidence",
         ):
-            assert client.get(
-                f"{url}/employees/{employees[0][2].id}{suffix}", headers=auth
-            ).status_code == (200 if manager == 2 else 404)
+            expected_code = (
+                200 if manager == 2 else 403 if suffix in ("", "/profile") else 404
+            )
+            assert (
+                client.get(
+                    f"{url}/employees/{employees[0][2].id}{suffix}", headers=auth
+                ).status_code
+                == expected_code
+            )
         for record in evidence[0]:
             response = client.get(f"{url}/evidence/{record.id}", headers=auth)
             assert response.status_code == (200 if manager == 2 else 404)

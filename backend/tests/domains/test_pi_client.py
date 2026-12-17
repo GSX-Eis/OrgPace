@@ -488,3 +488,20 @@ def test_image_payload_is_chat_only_and_state_comes_from_pi(
                 assert result.session_state == (state if mode == "chat" else None)
     assert len(bodies) == 3
     assert image.data not in repr(image)
+
+
+def test_turn_result_accepts_expanded_budgets_and_rejects_overflow() -> None:
+    from pydantic import ValidationError
+
+    ok = pi_client.TurnResult(
+        text="ok", stop_reason="stop", model_calls=16, tool_calls=32
+    )
+    assert ok.model_calls == 16 and ok.tool_calls == 32
+    with pytest.raises(ValidationError):
+        pi_client.TurnResult(
+            text="too-many-calls", stop_reason="stop", model_calls=17, tool_calls=0
+        )
+    with pytest.raises(ValidationError):
+        pi_client.TurnResult(
+            text="too-many-tools", stop_reason="stop", model_calls=1, tool_calls=33
+        )

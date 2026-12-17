@@ -49,6 +49,7 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
     new URL("/qingli-saas", jiraTestUrl).href,
     "jira-admin@example.com",
     "mock-cloud-token",
+    "2025-06-01",
   )
   await syncJira(page)
   await page.screenshot({
@@ -65,11 +66,18 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
   const link = page.getByRole("button", { name: /确认所选候选/ })
   if (await link.isEnabled()) await link.click()
   await page.goto("/")
-  await expect(page).toHaveURL(/\/assistant\?mode=admin&session=/)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await expect(page).toHaveURL("/onboarding")
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
   await expect(page.getByRole("alert")).toContainText("模型")
   await configureModel(page, modelUrl)
-  await page.getByRole("button", { name: "完成模型配置", exact: true }).click()
+  await page
+    .getByRole("button", { name: "启用并展开里程碑 2", exact: true })
+    .click()
+  await expect(
+    page.getByRole("button", { name: "跳过剩余，先进入工作台", exact: true }),
+  ).toBeEnabled()
   await page.goto("/admin/rules?tab=approval")
   await expect(
     page.getByRole("link", { name: "审批规则", exact: true }),
@@ -117,7 +125,7 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
     .fill("synthetic-new-password-2026")
   await page.getByRole("button", { name: "保存密码" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator("summary", { hasText: /待你确认：初始画像草稿/ }).click()
   await expect(
@@ -187,7 +195,11 @@ test("M3: setup, mandatory model, mobile form and bot", async ({
   await expect(page.getByRole("region", { name: "已处理请求" })).toContainText(
     "已撤回",
   )
-  await page.getByRole("link", { name: /^协同/ }).click()
+  await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
+  await page
+    .getByRole("dialog", { name: "空间导航", exact: true })
+    .getByRole("link", { name: "AI 助手", exact: true })
+    .click()
   const bot = page.getByRole("region", { name: "助手", exact: true })
   await bot.getByLabel("发给助手的消息").fill("补充一段合成项目经历")
   await bot.getByRole("button", { name: "发送", exact: true }).click()

@@ -7,6 +7,8 @@ from sqlalchemy import Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from app.domains.account import service as accounts
+from app.domains.account.schemas import IssueAccounts
 from app.domains.admin_assistant import change_set as c
 from app.domains.admin_assistant import core, registry, store, tools
 from app.domains.admin_assistant.models import AdminAssistantSession, AdminChangeSet
@@ -19,8 +21,21 @@ from app.domains.drafting.update_settings import (
     save_update_settings,
 )
 from app.domains.model.pi_client import TurnResult
-from app.domains.org.models import Organization, OrgMembership, Role, RoleGrant
+from app.domains.org.models import (
+    Department,
+    Employee,
+    EmploymentStatus,
+    Organization,
+    OrgMembership,
+    Role,
+    RoleGrant,
+    RosterImport,
+)
+from app.models import User
+from tests.admin_assistant.test_personnel import principal as tenant_principal
 from tests.admin_assistant.test_registry import principal
+from tests.api.routes.test_setup_steps import SetupTenant
+from tests.api.routes.test_setup_steps import tenant as tenant
 from tests.domains.test_bot_core import enable
 from tests.utils.migrations import migrate
 
@@ -121,6 +136,36 @@ def test_draft_foreign_key_checked_at_commit(db: Session, demo: tuple) -> None:
             other.commit()
 
 
+@pytest.mark.parametrize("saved_risk", ["high", "normal"])
+def test_update_settings_requires_second_confirmation(
+    db: Session, demo: tuple, client: TestClient, saved_risk: str
+) -> None:
+    """NERE-2742 CB5: reminder rules are high risk, also for drafts saved as normal."""
+    p = principal(db, demo)
+    before = read_update_settings(db, p.org_id)
+    row = proposal(db, demo)
+    row.items = [{**row.items[0], "risk": saved_risk}]
+    db.add(row)
+    db.commit()
+    url = f"{demo[0]}/admin-assistant/change-sets/{row.id}"
+    headers = demo[2]["admin"]
+    first = client.post(
+        url + "/apply", headers=headers, json={"revision": row.revision}
+    )
+    assert first.status_code == 200 and first.json()["status"] == "draft"
+    assert first.json()["confirmed_once_at"]
+    assert first.json()["items"][0]["risk"] == "high"
+    db.expire_all()
+    assert read_update_settings(db, p.org_id) == before
+    second = client.post(
+        url + "/apply", headers=headers, json={"revision": first.json()["revision"]}
+    )
+    assert second.status_code == 200 and second.json()["status"] == "applied"
+    db.expire_all()
+    assert read_update_settings(db, p.org_id).reminder_schedule == "yearly"
+
+
+@pytest.mark.usefixtures("normal_update_settings")
 def test_confirm_and_undo(db: Session, demo: tuple, client: TestClient) -> None:
     p = principal(db, demo)
     before = read_update_settings(db, p.org_id)
@@ -158,8 +203,17 @@ def test_confirm_and_undo(db: Session, demo: tuple, client: TestClient) -> None:
     assert reversed.status_code == 200
     assert (
         reversed.json()["undo_of_id"] == str(row.id)
-        and reversed.json()["status"] == "applied"
+        and reversed.json()["status"] == "draft"
     )
+    # NERE-2742: undoing an enterprise rule is a draft until the admin confirms it.
+    db.expire_all()
+    assert read_update_settings(db, p.org_id).reminder_schedule == "yearly"
+    confirmed = client.post(
+        f"{demo[0]}/admin-assistant/change-sets/{reversed.json()['id']}/apply",
+        headers=headers,
+        json={"revision": reversed.json()["revision"]},
+    )
+    assert confirmed.json()["status"] == "applied"
     assert client.get(url, headers=headers).json()["status"] == "undone"
     db.expire_all()
     assert (
@@ -197,6 +251,7 @@ def test_stale_and_discard(db: Session, demo: tuple, revision_changed: bool) -> 
     assert c.discard(db, p, row.id).status == "discarded"
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_undo_after_manual_change(db: Session, demo: tuple) -> None:
     p = principal(db, demo)
     row = proposal(db, demo)
@@ -225,6 +280,7 @@ def test_undo_after_manual_change(db: Session, demo: tuple) -> None:
     assert c.get(db, p, row.id).status == "undone"
 
 
+@pytest.mark.usefixtures("normal_update_settings")
 def test_atomic_failure_and_validation(
     db: Session, demo: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -480,3 +536,190 @@ def test_deferred_foreign_key_migration(migration_engine: Engine) -> None:
         if original_oids is None:
             original_oids = oids
         assert oids == original_oids
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["rollback_occupied_email", "stale_roster", "stale_accounts", "authz_tenant"],
+)
+def test_roster_and_issue_accounts_rollback_stale_and_authz(
+    db: Session,
+    tenant: SetupTenant,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    p = tenant_principal(db, tenant)
+    sid = store.create_session(db, p).id
+    occupied_email = f"taken-{uuid4()}@example.com"
+    if scenario == "stale_accounts":
+        emp_a = Employee(
+            org_id=p.org_id,
+            employee_code="STALE-A",
+            display_name="待发号A",
+            work_email=f"stale-a-{uuid4()}@example.com",
+            employment_status=EmploymentStatus.ACTIVE,
+        )
+        db.add(emp_a)
+        db.commit()
+
+    rows = [
+        {
+            "action": "onboard",
+            "employee_code": "R01",
+            "display_name": "研发一",
+            "department": "研发部",
+            "email": occupied_email
+            if scenario == "rollback_occupied_email"
+            else f"r01-{uuid4()}@example.com",
+        },
+        {
+            "action": "onboard",
+            "employee_code": "R02",
+            "display_name": "交付二",
+            "department": "产品交付部",
+            "email": f"r02-{uuid4()}@example.com",
+        },
+    ]
+    change = c.propose(
+        db,
+        p,
+        sid,
+        ProposeChanges.model_validate(
+            {
+                "items": [
+                    {
+                        "function": "draft_roster_from_material",
+                        "args": {
+                            "materials": [{"label": "试点", "attachment_id": None}],
+                            "rows": rows,
+                        },
+                    },
+                    {"function": "issue_accounts", "args": {}},
+                ]
+            }
+        ),
+    )
+    db.commit()
+    emp_before = len(db.exec(select(Employee).where(Employee.org_id == p.org_id)).all())
+    dept_before = len(
+        db.exec(select(Department).where(Department.org_id == p.org_id)).all()
+    )
+    import_before = len(
+        db.exec(select(RosterImport).where(RosterImport.org_id == p.org_id)).all()
+    )
+    member_before = len(
+        db.exec(select(OrgMembership).where(OrgMembership.org_id == p.org_id)).all()
+    )
+    rev_before = db.get_one(Organization, p.org_id).roster_revision
+
+    if scenario == "rollback_occupied_email":
+        assert c.apply(db, p, change.id, change.revision).status == "draft"
+        orig_issue = accounts.issue_accounts
+
+        def collide_then_issue(
+            session: Session, principal_arg: object, body_arg: IssueAccounts
+        ) -> tuple[Organization, list[list[str]]]:
+            with Session(session.get_bind()) as other:
+                foreign_user = User(
+                    username=occupied_email,
+                    email=occupied_email,
+                    hashed_password="synthetic",
+                )
+                other.add(foreign_user)
+                other.flush()
+                other.add(
+                    OrgMembership(org_id=tenant.foreign_org_id, user_id=foreign_user.id)
+                )
+                other.commit()
+            return orig_issue(session, principal_arg, body_arg)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(accounts, "issue_accounts", collide_then_issue)
+        with pytest.raises(c.ChangeSetError, match="所有改动均已回滚") as err:
+            c.apply(db, p, change.id, change.revision)
+        assert err.value.status_code == 409
+        assert "邮箱已被占用" in err.value.detail
+        db.expire_all()
+        assert c.get(db, p, change.id).status == "draft"
+        assert (
+            len(db.exec(select(Employee).where(Employee.org_id == p.org_id)).all())
+            == emp_before
+        )
+        assert (
+            len(db.exec(select(Department).where(Department.org_id == p.org_id)).all())
+            == dept_before
+        )
+        assert (
+            len(
+                db.exec(
+                    select(RosterImport).where(RosterImport.org_id == p.org_id)
+                ).all()
+            )
+            == import_before
+        )
+        assert (
+            len(
+                db.exec(
+                    select(OrgMembership).where(OrgMembership.org_id == p.org_id)
+                ).all()
+            )
+            == member_before
+        )
+        assert db.get_one(Organization, p.org_id).roster_revision == rev_before
+    elif scenario in ("stale_roster", "stale_accounts"):
+        if scenario == "stale_roster":
+            db.get_one(Organization, p.org_id).roster_revision += 1
+            db.commit()
+        else:
+            existing = db.exec(
+                select(Employee).where(
+                    Employee.org_id == p.org_id, Employee.employee_code == "STALE-A"
+                )
+            ).one()
+            accounts.issue_accounts(db, p, IssueAccounts(employee_ids=[existing.id]))
+            db.commit()
+        with pytest.raises(c.ChangeSetError, match="内容已更新") as err:
+            c.apply(db, p, change.id, change.revision)
+        assert err.value.status_code == 409
+        assert c.get(db, p, change.id).status == "stale"
+    else:
+        for role in ("manager", "employee", "foreign"):
+            res = client.post(
+                f"{tenant.url}/admin-assistant/change-sets/{change.id}/apply",
+                headers=tenant.auth[role],
+                json={"revision": change.revision},
+            )
+            assert res.status_code in (403, 404)
+            bad_p = (
+                replace(p, org_id=tenant.foreign_org_id)
+                if role == "foreign"
+                else replace(p, is_org_admin=False)
+            )
+            with pytest.raises(Exception) as exc:
+                c.propose(
+                    db,
+                    bad_p,
+                    sid,
+                    ProposeChanges.model_validate(
+                        {
+                            "items": [
+                                {
+                                    "function": "draft_roster_from_material",
+                                    "args": {
+                                        "materials": [
+                                            {"label": "试点", "attachment_id": None}
+                                        ],
+                                        "rows": rows,
+                                    },
+                                },
+                                {"function": "issue_accounts", "args": {}},
+                            ]
+                        }
+                    ),
+                )
+            assert getattr(exc.value, "status_code", None) in (403, 404)
+        db.expire_all()
+        assert (
+            len(db.exec(select(Employee).where(Employee.org_id == p.org_id)).all())
+            == emp_before
+        )

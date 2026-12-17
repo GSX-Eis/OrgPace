@@ -1,7 +1,7 @@
 # ADR-0058：外围双策略切面、员工隐私不变量与旧表五阶段退役
 
 状态：拟采纳（NERE-1653 / NERE-1654 Phase 1 架构冻结，2026-11-29）。
-依据：`NERE-6` E8、E21、E27(1)/(7)、E39(6)、E41（D-024）、E51、E52、E54、E55（2026-11-29 大古正式确认选项 A）。配套微内核架构见 [ADR-0057](0057-scheduling-microkernel.md)。
+依据：`NERE-6` E8、E21、E27(1)/(7)、E39(6)、E41（D-024）、E51、E52、E54、E55（2026-11-29 大古正式确认选项 A，2026-12-03 `NERE-1999` 强化本人同意红线）。配套微内核架构见 [ADR-0057](0057-scheduling-microkernel.md)。
 
 ## 背景
 
@@ -18,7 +18,7 @@
 | 策略切面 | 可选模式 | 外围行为边界 |
 | --- | --- | --- |
 | `VisibilityPolicy` | `open`（扁平透明） / `department_scoped`（部门隔离） | `open` 模式下授权协同方可见 `Person` 姓名、能力匹配、排期与余量；`department_scoped` 模式下继承 E8 / E52 / E54(2) 分层边界——**普通跨部门发起方**仅见聚合可行性结论与脱敏排期阶段（`schedule_phases`），隐去他部门人名、员工 ID、匹配人数及个人负荷明细；**获授权的全局规划角色**（企业管理员、获授权跨部门项目负责人）与**本部门及管辖下级部门经理**沿用服务端既有 `Principal` 在授权范围内读取明细并按 `Person` 排期，仍严守租户隔离与拒绝隐私红线 |
-| `ApprovalPolicy` | `direct_consent`（本人直签） / `manager_routed`（管辖审批） | `direct_consent` 由被分配员工本人确认承诺；`manager_routed` 依据 `GraphPatch` 涉及人员的组织归属动态路由管辖经理与员工本人确认。两种模式均严守 E21 / E39(2)「**任何人都不能批准自己的请求**」 |
+| `ApprovalPolicy` | `direct_consent`（本人直签） / `manager_routed`（管辖审批） | `direct_consent` 由被分配员工本人确认承诺；`manager_routed` 依据 `GraphPatch` 涉及人员的组织归属动态路由管辖经理与员工本人确认。**选项 A 强约束（NERE-1999）**：无论 `direct_consent` 或 `manager_routed`，只要协作补丁涉及任何非发起人本人的员工，一律必须经该员工本人确认（`SELF_CONSENT`），禁止管辖经理跳过下属本人确认直接生效，仅保留零人员纯工作项编辑时目标负责人的直接生效语义。两种模式均严守 E21 / E39(2)「**任何人都不能批准自己的请求**」 |
 
 ### 2. 非技术用户大白话交互口径
 

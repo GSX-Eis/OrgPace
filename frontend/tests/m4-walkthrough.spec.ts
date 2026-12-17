@@ -206,6 +206,9 @@ test("M4: employee update, manager publication, history and self-review denial",
     fullPage: true,
   })
   await page.getByRole("button", { name: "提交审批" }).click()
+  await page
+    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+    .check()
   await page.getByRole("button", { name: "确认提交" }).click()
   await expect(page.getByRole("status")).toContainText("审批已提交")
   await enter(ownerToken, `/employees/${owner.id}`)

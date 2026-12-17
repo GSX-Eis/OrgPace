@@ -12,9 +12,15 @@
     "copyManual": "请手动复制",
     "all": "全部"
   },
+  "permissionBoundary": {
+    "spaceBadge": "企业管理空间 · 低频配置",
+    "description": "该页面归属「企业管理」低频配置空间，仅企业管理员可读写配置。你的日常高频协作与个人查看不受影响。",
+    "readOnlyDictionaryHint": "如需查阅只读能力词典，可前往能力词典归档或「我的能力画像」。",
+    "backToDaily": "返回日常工作台"
+  },
   "routes": {
     "dataAiPageTitle": "企业管理 - 知程",
-    "rulesPageTitle": "能力与规则 - 知程",
+    "rulesPageTitle": "规则与基础词典 - 知程",
     "rulesTabs": {
       "dictionary": "能力词典",
       "approval": "审批规则",
@@ -84,13 +90,13 @@
   "employeesList": {
     "scopeTitle": "员工范围",
     "scopes": {
-      "appeals": "有待处理争议",
+      "appeals": "有待复核申诉",
       "roles": "有管理角色",
       "accountOnly": "未绑定员工的账号"
     },
     "heading": "员工",
-    "fieldsButton": "档案字段",
-    "fieldsDialogTitle": "档案字段",
+    "fieldsButton": "能力画像字段",
+    "fieldsDialogTitle": "能力画像字段",
     "searchPlaceholder": "搜索姓名或工号…",
     "searchAriaLabel": "搜索姓名或工号",
     "filterDepartment": "部门",
@@ -100,13 +106,13 @@
     "filterAllOption": "全部{{title}}",
     "totalAndSelected": "共 {{total}} 名员工 · 已选 {{selected}} 人",
     "departmentsError": "无法加载部门路径。",
-    "loadingAppeals": "正在加载争议…",
-    "appealsError": "无法加载待处理争议。",
-    "appealsHint": "仅显示当前页有待处理争议的员工，可翻页继续查看。",
+    "loadingAppeals": "正在加载申诉…",
+    "appealsError": "无法加载待复核申诉。",
+    "appealsHint": "仅显示当前页有待复核申诉的员工，可翻页继续查看。",
     "loadingAccounts": "正在加载员工与账号…"
   },
   "unlinkedAccounts": {
-    "intro": "以下账号未绑定员工档案，仅支持查看角色。",
+    "intro": "以下账号未绑定员工能力画像，仅支持查看角色。",
     "loading": "正在加载账号…",
     "colName": "姓名",
     "colUsername": "登录名",
@@ -133,7 +139,7 @@
     "allIssued": "所有在职员工均已开通账号，无需发放。",
     "regenerateLabel": "为「待首次登录」账号重置初始密码（旧密码将失效）",
     "regenerateHint": "请勾选重新生成，或取消勾选这些人",
-    "conflictNotice": "以下人员存在冲突，本次未发放任何账号，请处理后重试：",
+    "conflictNotice": "以下员工存在冲突，本次未发放任何账号，请处理后重试：",
     "colReason": "原因",
     "generating": "正在生成…",
     "confirmGenerate": "确认生成并下载"
@@ -227,10 +233,10 @@
     "defaultTipLabel": "默认审批策略说明",
     "defaultTipContent": "新规则适用于后续请求。免经理审批由员工确认后发布为暂定；无需审批仅在下方按能力类别开启后生效，新增类别默认不开启。",
     "requireManagerLabel": "默认需要经理审批",
-    "requireManagerHint": "关闭后（免经理确认），员工本人确认提交的改动直接发布为「暂定」；管理员批量送审仍需经理审批。",
+    "requireManagerHint": "关闭后（免经理确认），员工本人确认提交的改动直接发布为「暂定」；管理员批量提交审批仍需经理审批。",
     "ownerReviewDaysLabel": "员工确认期限（天）",
     "ownerReviewDaysTipLabel": "员工确认期限说明",
-    "ownerReviewDaysTipContent": "可设置 1–90 天。超期未确认的初始画像可由管理员批量送审。",
+    "ownerReviewDaysTipContent": "可设置 1–90 天。超期未确认的初始画像可由管理员批量提交审批。",
     "categorySectionTitle": "按能力类别设置",
     "categoryTipLabel": "类别例外说明",
     "categoryTipContent": "为特定类别单独设置审批策略，未单独设置的类别跟随上方默认经理审批规则。",
@@ -303,8 +309,8 @@
     "empty": "暂无待办事项"
   },
   "disputes": {
-    "heading": "申诉与争议",
-    "description": "处理申诉不直接修改画像；若允许重提，员工修改后仍需正常送审。",
+    "heading": "申诉复核",
+    "description": "处理申诉不直接修改画像；若允许重提，员工修改后仍需正常提交审批。",
     "pendingCount": "{{count}} 项待处理申诉",
     "itemAriaLabel": "待处理申诉",
     "viewProfileLink": "查看员工画像与原请求",
@@ -313,7 +319,13 @@
     "resolutionLabel": "处理说明",
     "resolutionAriaLabel": "处理说明",
     "uphold": "维持原决定",
-    "reopen": "允许重新提交"
+    "reopen": "允许重新提交",
+    "diffHeading": "被申诉项版本前后对照",
+    "before": "决定前",
+    "after": "决定后（被申诉）",
+    "feedback": "审批前员工反馈：{{text}}",
+    "reasonPrivacyNote": "处理说明原文保存在申诉记录中，申诉员工、企业管理员、原审批人及其被代理主管可以查看；审计日志只记录处理动作，不记录说明原文。说明不写入能力画像或考核。",
+    "confirmLabel": "我已核对前后对照与申诉原因，确认提交此处理结果"
   },
   "integrationCard": {
     "defaultAction": "配置",
@@ -570,16 +582,16 @@
     "draftWizard": "生成初始画像",
     "redraftAll": "重新起草全部",
     "retryFailed": "重试失败项",
-    "handoverCount": "满 {{days}} 天未处理、可批量送审：{{count}} 人",
-    "handoverNote": "送审后标为「员工未确认」，通知本人，批准前本人可以撤回。",
-    "confirmHandover": "确认将 {{count}} 名员工的初始画像批量送审？这些员工尚未确认。",
-    "batchHandover": "批量送审",
-    "handoverSent": "已送审 {{count}} 人"
+    "handoverCount": "满 {{days}} 天未处理、可批量提交审批：{{count}} 人",
+    "handoverNote": "提交审批后标为「员工未确认」，通知本人，批准前本人可以撤回。",
+    "confirmHandover": "确认将 {{count}} 名员工的初始画像批量提交审批？这些员工尚未确认。",
+    "batchHandover": "批量提交审批",
+    "handoverSent": "已提交审批 {{count}} 人"
   },
   "coverage": {
     "statuses": {
       "published": "已发布",
-      "disputed": "存在争议",
+      "disputed": "申诉中",
       "pending_employee": "待本人确认",
       "pending_manager": "待审批",
       "none": "未知"

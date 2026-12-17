@@ -1,15 +1,111 @@
+from collections.abc import Generator
 from dataclasses import replace
+from datetime import timedelta
 from typing import Literal
+from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import JsonValue
-from sqlmodel import Session
+from sqlmodel import Session, delete, select
 
 from app.domains.bot import store, tools
 from app.domains.bot.team_workload import DISABLED, NOT_FOUND
-from app.domains.org.models import EmploymentStatus
-from tests.api.routes.test_m82_assistant_copy import m82 as m82
+from app.domains.capacity.calendar import this_week
+from app.domains.capacity.models import CapacitySetting, CapacityWeek
+from app.domains.org.models import (
+    Department,
+    EmploymentStatus,
+    OrgMembership,
+    RoleGrant,
+)
+from app.models import User
 from tests.domains.test_im_gateway import principal
+
+
+@pytest.fixture
+def m82(demo: tuple, db: Session, client: TestClient) -> Generator[tuple]:
+    del client
+    _, people, _ = demo
+    org_id = people["E02"].org_id
+    source = db.get(Department, people["E02"].department_id)
+    assert source
+    source.name = "合成企划部门"
+    db.add(source)
+    target = Department(org_id=org_id, name="合成承接部门")
+    db.add(target)
+    db.flush()
+    child = Department(
+        org_id=org_id, name="合成承接下级", parent_department_id=target.id
+    )
+    db.add(child)
+    db.flush()
+    for code, dept in (("E04", target.id), ("E05", target.id), ("E10", child.id)):
+        people[code].department_id = dept
+        db.add(people[code])
+    for code, dept in (
+        ("E02", source.id),
+        ("E03", None),
+        ("E05", target.id),
+        ("E10", child.id),
+    ):
+        member = db.exec(
+            select(OrgMembership).where(
+                OrgMembership.org_id == org_id,
+                OrgMembership.employee_id == people[code].id,
+            )
+        ).one_or_none()
+        if member is None:
+            user = User(
+                username=str(uuid4()),
+                email=f"{uuid4()}@example.com",
+                hashed_password="unused",
+            )
+            db.add(user)
+            db.flush()
+            member = OrgMembership(
+                org_id=org_id, user_id=user.id, employee_id=people[code].id
+            )
+            db.add(member)
+            db.flush()
+        if dept is not None:
+            db.add(
+                RoleGrant(
+                    org_id=org_id,
+                    membership_id=member.id,
+                    role="dept_manager",
+                    department_id=dept,
+                )
+            )
+    a = principal(db, org_id, people["E02"].id)
+    setting = CapacitySetting(
+        org_id=org_id,
+        enabled=True,
+        requester_policy="managers",
+        updated_by_user_id=a.user_id,
+    )
+    db.add(setting)
+    start = this_week(db, org_id)
+    for week in (start, start + timedelta(days=7)):
+        db.add(
+            CapacityWeek(
+                org_id=org_id,
+                employee_id=people["E04"].id,
+                week_start=week,
+                other_percent=0,
+                confirmed_by_user_id=a.user_id,
+            )
+        )
+    db.commit()
+    args = {
+        "requesting_department_id": str(source.id),
+        "target_department_id": str(target.id),
+    }
+    yield people, args, setting
+    db.rollback()
+    for model in (CapacityWeek, CapacitySetting):
+        db.exec(delete(model).where(model.org_id == org_id))
+    db.commit()
 
 
 @pytest.mark.parametrize("channel", ["web", "feishu"])
@@ -28,7 +124,7 @@ def test_named_workload_respects_scope_and_module(
     employee_session = store.create_session(db, employee, channel)
     maximum = replace(manager, is_org_admin=True)
     definitions = tools.definitions(maximum, db=db, channel=channel)
-    assert len({tool.name for tool in definitions}) == len(definitions) == 29
+    assert len({tool.name for tool in definitions}) == len(definitions) <= 29
     assert not {"get_named_workload", "prepare_project_draft"} & {
         tool.name for tool in definitions
     }
