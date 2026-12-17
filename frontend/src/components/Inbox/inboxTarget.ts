@@ -138,6 +138,12 @@ export const resolveInboxSelection = (
   selected: InboxSelection,
 ) => (selected ? rows.find((row) => row.id === selected.item.id) : rows[0])
 
+/** A late decision callback only clears the selection it was made for. */
+export const clearDecidedInboxSelection = (
+  selection: InboxSelection,
+  decidedId: string,
+) => (selection?.item.id === decidedId ? null : selection)
+
 export type InboxTrack = "approval" | "self_consent" | "collab" | "notice"
 
 /**

@@ -13,7 +13,10 @@ import { TopbarActions } from "@/components/Common/TopbarSlot"
 import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { InboxDetailPane } from "@/components/Inbox/InboxDetailPane"
 import { InboxListPane, type InboxView } from "@/components/Inbox/InboxListPane"
-import { resolveInboxSelection } from "@/components/Inbox/inboxTarget"
+import {
+  clearDecidedInboxSelection,
+  resolveInboxSelection,
+} from "@/components/Inbox/inboxTarget"
 import { OrgState } from "@/components/Profile/OrgState"
 import { Button } from "@/components/ui/button"
 import { useInbox } from "@/hooks/useInbox"
@@ -222,7 +225,11 @@ function InboxContent({
         onBack={() => setSelected(null)}
         onMarkRead={markRead}
         // A decided approval must not linger as a stale "awaiting approval" detail.
-        onDecided={() => setSelected(null)}
+        onDecided={(decidedId) =>
+          setSelected((current) =>
+            clearDecidedInboxSelection(current, decidedId),
+          )
+        }
         onAnswerStart={() => item && setSelected({ item })}
         onAnswered={() =>
           item &&

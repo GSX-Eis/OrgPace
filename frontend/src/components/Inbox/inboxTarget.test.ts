@@ -2,6 +2,7 @@ import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
 import type { InboxPublic, InboxTargetType } from "@/client"
 import {
+  clearDecidedInboxSelection,
   inboxTrack,
   messageText,
   resolveInboxSelection,
@@ -282,4 +283,14 @@ test("pending detail never falls back to a finished approval snapshot", () => {
     resolveInboxSelection([profile, workload], { item: workload })?.id,
     "w1",
   )
+})
+
+test("a late approval cannot replace a newer inbox selection", () => {
+  const rows = ["r1", "w1", "w2"].map((id) => ({ id }) as InboxPublic)
+  const [approved, first, next] = rows
+  const current = { item: next }
+  const kept = clearDecidedInboxSelection(current, approved.id)
+  equal(kept, current)
+  equal(resolveInboxSelection([first, next], kept)?.id, "w2")
+  equal(clearDecidedInboxSelection({ item: approved }, approved.id), null)
 })

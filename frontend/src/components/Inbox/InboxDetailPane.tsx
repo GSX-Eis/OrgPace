@@ -54,7 +54,7 @@ export function InboxDetailPane({
   onMarkRead: () => void
   onAnswerStart: () => void
   onAnswered: () => void
-  onDecided: () => void
+  onDecided: (decidedId: string) => void
 }) {
   const { t } = useTranslation()
   const target = item ? resolveInboxTarget(item) : null

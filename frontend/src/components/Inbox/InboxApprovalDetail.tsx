@@ -361,7 +361,7 @@ export function InboxApprovalDetail({
   item: InboxPublic
   employeeId: string | null | undefined
   onActionClick: () => void
-  onDecided: () => void
+  onDecided: (decidedId: string) => void
 }) {
   const { t, i18n: i18next } = useTranslation()
   const query = useQuery({
@@ -403,7 +403,7 @@ export function InboxApprovalDetail({
         <InboxReviewDrawer
           orgId={orgId}
           rowKey={`workload:${detail.workload_request.request_id}`}
-          onDecided={onDecided}
+          onDecided={() => onDecided(item.id)}
         />
       )}
       {detail.profile_request &&
@@ -414,7 +414,7 @@ export function InboxApprovalDetail({
             <InboxReviewDrawer
               orgId={orgId}
               rowKey={`profile:${item.request_id}`}
-              onDecided={onDecided}
+              onDecided={() => onDecided(item.id)}
             />
             <Button variant="outline" size="sm" asChild>
               <Link
