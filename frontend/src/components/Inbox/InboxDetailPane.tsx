@@ -42,6 +42,7 @@ export function InboxDetailPane({
   onMarkRead,
   onAnswerStart,
   onAnswered,
+  onDecided,
 }: {
   orgId: string
   employeeId: string | null | undefined
@@ -53,6 +54,7 @@ export function InboxDetailPane({
   onMarkRead: () => void
   onAnswerStart: () => void
   onAnswered: () => void
+  onDecided: () => void
 }) {
   const { t } = useTranslation()
   const target = item ? resolveInboxTarget(item) : null
@@ -122,6 +124,7 @@ export function InboxDetailPane({
                     item={item}
                     employeeId={employeeId}
                     onActionClick={onMarkRead}
+                    onDecided={onDecided}
                   />
                 )}
                 {item.question_id && (

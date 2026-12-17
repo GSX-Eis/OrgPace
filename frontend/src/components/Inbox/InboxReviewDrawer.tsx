@@ -14,9 +14,12 @@ import { useApprovalWorkbench } from "@/hooks/usePendingApprovals"
 export function InboxReviewDrawer({
   orgId,
   rowKey,
+  onDecided,
 }: {
   orgId: string
   rowKey: string
+  /** Called once the decision was saved, before the queue refreshes. */
+  onDecided: () => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -37,6 +40,7 @@ export function InboxReviewDrawer({
         onClose={() => setOpen(false)}
         onDecided={() => {
           setOpen(false)
+          onDecided()
           void client.invalidateQueries()
         }}
       />

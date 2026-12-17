@@ -1,7 +1,12 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
 import type { InboxTargetType } from "@/client"
-import { inboxTrack, messageText, resolveInboxTarget } from "./inboxTarget"
+import {
+  inboxTrack,
+  messageText,
+  resolveInboxSelection,
+  resolveInboxTarget,
+} from "./inboxTarget"
 
 const SAMPLE_ID = "00000000-0000-0000-0000-000000000123"
 const COLLAB_FALLBACK = {
@@ -267,4 +272,28 @@ test("inboxTrack keeps approvals, self consent and collaboration apart from noti
     [{ kind: "capacity", target_type: null, done_at: null }, "notice"],
   ]
   for (const [item, track] of cases) equal(inboxTrack(item), track)
+})
+
+test("pending detail never falls back to a finished approval snapshot", () => {
+  const row = (id: string) =>
+    ({
+      id,
+      kind: "review_requested",
+      message: id,
+      created_at: "2026-12-17T00:00:00Z",
+      read_at: null,
+      done_at: null,
+      request_id: id,
+      question_id: null,
+    }) as const
+  const [profile, workload] = [row("r1"), row("w1")]
+  // After a decision the route clears the selection: the next row is shown, or none.
+  equal(resolveInboxSelection([workload], null)?.id, "w1")
+  equal(resolveInboxSelection([], null), undefined)
+  // A selected row that left the list is not resolved (the caller keeps its snapshot only for answers).
+  equal(resolveInboxSelection([workload], { item: profile }), undefined)
+  equal(
+    resolveInboxSelection([profile, workload], { item: workload })?.id,
+    "w1",
+  )
 })

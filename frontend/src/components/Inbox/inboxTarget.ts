@@ -126,6 +126,18 @@ export function resolveInboxTarget(
   return null
 }
 
+export type InboxSelection = { item: InboxPublic; answered?: boolean } | null
+
+/**
+ * The row the detail pane follows: the selected row as the list now has it, or
+ * the first row when nothing is selected. A row that left the list (decided,
+ * answered, filtered) resolves to nothing, so the caller decides what to keep.
+ */
+export const resolveInboxSelection = (
+  rows: readonly InboxPublic[],
+  selected: InboxSelection,
+) => (selected ? rows.find((row) => row.id === selected.item.id) : rows[0])
+
 export type InboxTrack = "approval" | "self_consent" | "collab" | "notice"
 
 /**

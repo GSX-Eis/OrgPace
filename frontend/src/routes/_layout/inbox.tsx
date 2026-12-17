@@ -13,6 +13,7 @@ import { TopbarActions } from "@/components/Common/TopbarSlot"
 import { WorkspacePage } from "@/components/Common/WorkbenchPrimitives"
 import { InboxDetailPane } from "@/components/Inbox/InboxDetailPane"
 import { InboxListPane, type InboxView } from "@/components/Inbox/InboxListPane"
+import { resolveInboxSelection } from "@/components/Inbox/inboxTarget"
 import { OrgState } from "@/components/Profile/OrgState"
 import { Button } from "@/components/ui/button"
 import { useInbox } from "@/hooks/useInbox"
@@ -133,9 +134,7 @@ function InboxContent({
     setSkip(0)
     if (!selected?.answered) setSelected(null)
   }
-  const currentRow = selected
-    ? rows.find((row) => row.id === selected.item.id)
-    : rows[0]
+  const currentRow = resolveInboxSelection(rows, selected)
   const item = currentRow ?? selected?.item
   const reading = read.isPending || readNotices.isPending
   const markItemRead = (id: string) => {
@@ -222,6 +221,8 @@ function InboxContent({
         mobileVisible={Boolean(selected)}
         onBack={() => setSelected(null)}
         onMarkRead={markRead}
+        // A decided approval must not linger as a stale "awaiting approval" detail.
+        onDecided={() => setSelected(null)}
         onAnswerStart={() => item && setSelected({ item })}
         onAnswered={() =>
           item &&

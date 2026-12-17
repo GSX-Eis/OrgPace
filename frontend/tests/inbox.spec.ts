@@ -886,8 +886,11 @@ for (const viewport of viewports) {
     })
     let readAllBody: unknown
     await page.route(`**${base}/me/inbox/read-all`, (route) => {
-      readAllBody = route.request().postDataJSON()
-      read.add("old")
+      const body = route.request().postDataJSON()
+      readAllBody = body
+      // Like the server: notices only unless the request says otherwise.
+      for (const row of rows())
+        if (body.notifications_only ? row.id === "old" : true) read.add(row.id)
       return route.fulfill({ json: { updated_count: 1 } })
     })
     await open(page, "B", "/inbox")
@@ -899,11 +902,6 @@ for (const viewport of viewports) {
     // The same pending collaboration patch follows the viewer's role.
     await expect(item("合成协作方案待处理").locator("[data-track]")).toHaveText(
       "待本人确认",
-    )
-    viewer = "manager"
-    await page.reload()
-    await expect(item("合成协作方案待处理").locator("[data-track]")).toHaveText(
-      "待审批",
     )
 
     // 20 newer to-dos push the old notice to page 2 of "all", yet the server
@@ -926,7 +924,24 @@ for (const viewport of viewports) {
     await page.getByRole("button", { name: "仅标通知已读" }).click()
     await expect(summary).toHaveText("21 条未读 · 21 条待办")
     expect(readAllBody).toEqual({ notifications_only: true })
-    await expect(item("合成画像待审批 0")).toContainText("未读")
+    // The invitee's own confirmation and the approval stay unread and on their track.
+    for (const [text, badge] of [
+      ["合成协作方案待处理", "待本人确认"],
+      ["合成画像待审批 0", "待审批"],
+    ]) {
+      await expect(item(text)).toContainText("未读")
+      await expect(item(text).locator("[data-track]")).toHaveText(badge)
+    }
+    await tab("只读通知").click()
+    await expect(item("合成旧通知")).not.toContainText("未读")
+    await tab(/^待审批 \/ 待本人确认/).click()
+
+    // The manager sees the same patch as an approval.
+    viewer = "manager"
+    await page.reload()
+    await expect(item("合成协作方案待处理").locator("[data-track]")).toHaveText(
+      "待审批",
+    )
     await expectNoHorizontalOverflow(page)
     expect(errors).toEqual([])
   })
@@ -1118,6 +1133,12 @@ for (const viewport of viewports) {
     await expect(drawer).toHaveCount(0)
     await expect(page).toHaveURL(/\/inbox$/)
     await expect(list.getByRole("listitem")).toHaveCount(1)
+    // The right pane moves on to the remaining request instead of keeping the decided one.
+    await expect(detail).not.toContainText("画像待审批")
+    await expect(detail.getByRole("link", { name: "查看并审批" })).toHaveCount(
+      0,
+    )
+    await expect(detail).toContainText("负荷调整申请")
     expect(
       (
         await (
@@ -1147,6 +1168,7 @@ for (const viewport of viewports) {
     await expect(drawer).toHaveCount(0)
     await expect(page).toHaveURL(/\/inbox$/)
     await expect(list.getByRole("listitem")).toHaveCount(0)
+    await expect(detail).toHaveCount(0)
     const after = await (
       await request.get(`${base}/capacity/workload-requests`, {
         headers: mgrHeaders,
