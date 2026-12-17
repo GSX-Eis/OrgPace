@@ -315,6 +315,7 @@ def test_nere2824_projected_week_cap_matches_the_write_gate(
     env = _Env(tx_db, "CB1", "direct_consent")
     uo, _, po = env.emp("Owner", env.da)
     eu, ee, pe = env.emp("Emp", env.da)
+    _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0].enabled = True
     # Two days of leave: a 60% week whose load the employee has not confirmed.
     env.mk(
         cap.CapacityUnavailability,
@@ -400,6 +401,7 @@ def test_nere2819_delegate_approval_audits_acting_for(
     env.week(es, 10, um_hi)
     g, w = env.gw(um_hi)
     pr = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
+    _q(tx_db, cap.CapacitySetting, org_id=env.oid)[0].enabled = True
     hi_name = _q(tx_db, om.Employee, id=em_hi)[0].display_name
 
     def badge(viewer: Principal, patch_id: UUID) -> str | None:
