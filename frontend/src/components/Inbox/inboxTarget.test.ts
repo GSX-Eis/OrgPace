@@ -1,6 +1,6 @@
 import { deepEqual, equal } from "node:assert/strict"
 import { test } from "node:test"
-import type { InboxTargetType } from "@/client"
+import type { InboxPublic, InboxTargetType } from "@/client"
 import {
   inboxTrack,
   messageText,
@@ -246,14 +246,12 @@ test("inboxTrack keeps approvals, self consent and collaboration apart from noti
       },
       "approval",
     ],
-    // An unlinked reminder cannot be opened or closed, so it is no workflow item.
     [
       { kind: "capacity", target_type: "reviews_workload", done_at: null },
       "notice",
     ],
     [{ kind: "initial_review", done_at: null }, "self_consent"],
     [{ kind: "question", done_at: null }, "self_consent"],
-    // The same pending patch follows the viewer's role projection.
     [{ ...collab, is_self_consent: true }, "self_consent"],
     [{ ...collab, is_manager_approval: true }, "approval"],
     [
@@ -275,22 +273,10 @@ test("inboxTrack keeps approvals, self consent and collaboration apart from noti
 })
 
 test("pending detail never falls back to a finished approval snapshot", () => {
-  const row = (id: string) =>
-    ({
-      id,
-      kind: "review_requested",
-      message: id,
-      created_at: "2026-12-17T00:00:00Z",
-      read_at: null,
-      done_at: null,
-      request_id: id,
-      question_id: null,
-    }) as const
+  const row = (id: string) => ({ id }) as InboxPublic
   const [profile, workload] = [row("r1"), row("w1")]
-  // After a decision the route clears the selection: the next row is shown, or none.
   equal(resolveInboxSelection([workload], null)?.id, "w1")
   equal(resolveInboxSelection([], null), undefined)
-  // A selected row that left the list is not resolved (the caller keeps its snapshot only for answers).
   equal(resolveInboxSelection([workload], { item: profile }), undefined)
   equal(
     resolveInboxSelection([profile, workload], { item: workload })?.id,

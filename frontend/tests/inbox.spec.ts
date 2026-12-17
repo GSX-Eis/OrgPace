@@ -888,7 +888,6 @@ for (const viewport of viewports) {
     await page.route(`**${base}/me/inbox/read-all`, (route) => {
       const body = route.request().postDataJSON()
       readAllBody = body
-      // Like the server: notices only unless the request says otherwise.
       for (const row of rows())
         if (body.notifications_only ? row.id === "old" : true) read.add(row.id)
       return route.fulfill({ json: { updated_count: 1 } })
@@ -924,7 +923,6 @@ for (const viewport of viewports) {
     await page.getByRole("button", { name: "仅标通知已读" }).click()
     await expect(summary).toHaveText("21 条未读 · 21 条待办")
     expect(readAllBody).toEqual({ notifications_only: true })
-    // The invitee's own confirmation and the approval stay unread and on their track.
     for (const [text, badge] of [
       ["合成协作方案待处理", "待本人确认"],
       ["合成画像待审批 0", "待审批"],
@@ -936,7 +934,6 @@ for (const viewport of viewports) {
     await expect(item("合成旧通知")).not.toContainText("未读")
     await tab(/^待审批 \/ 待本人确认/).click()
 
-    // The manager sees the same patch as an approval.
     viewer = "manager"
     await page.reload()
     await expect(item("合成协作方案待处理").locator("[data-track]")).toHaveText(
@@ -1113,7 +1110,6 @@ for (const viewport of viewports) {
       await expectNoHorizontalOverflow(page)
     }
 
-    // Profile request: decided item by item without leaving /inbox.
     await list
       .getByRole("listitem")
       .filter({ hasText: "画像待审批" })
