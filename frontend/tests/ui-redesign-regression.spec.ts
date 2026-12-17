@@ -698,7 +698,29 @@ async function mountWorkbench(page: Page, request: APIRequestContext) {
     workloadRow("w-elastic", "合成赶工乙", 85, 5, "合成原经理"),
   ]
   const patches = [
-    patchRow("c-loan", "合成跨部门借调项目", 6, ["manager_of_person"]),
+    {
+      ...patchRow("c-loan", "合成跨部门借调项目", 6, ["manager_of_person"]),
+      visibility_mode: "department_scoped",
+      has_redacted_cross_department: true,
+      ops: [
+        {
+          op: "upsert_commitment",
+          commitment: {
+            work_id: "loan-work",
+            person_id: "redacted",
+            person_redacted: true,
+          },
+        },
+      ],
+      required_approvals: [
+        { approval_role: "manager_of_person", decision: "pending" },
+        {
+          approval_role: "self_consent",
+          decision: "pending",
+          is_redacted: true,
+        },
+      ],
+    },
     patchRow("c-self", "合成待确认借调", 7, ["self_consent"]),
   ]
   const appeals = [
@@ -888,6 +910,10 @@ for (const viewport of [desktop, tablet]) {
         .first()
         .click()
       await expect420Drawer(page, drawer)
+      await expect(drawer.getByTestId("redacted-impact")).toContainText(
+        "合成跨部门借调项目",
+      )
+      await expect(drawer.getByTestId("chain-row")).toHaveCount(2)
       await drawer.getByTestId("drawer-reject-toggle").click()
       const confirm = drawer.getByTestId("drawer-reject-confirm")
       await expect(drawer.getByTestId("reject-privacy-note")).toBeVisible()
@@ -1071,10 +1097,11 @@ test("inbox keeps the employees and org chart sidebar links inside the 1440×900
   const sidebar = page.getByRole("navigation", { name: "空间导航" })
   await expect(sidebar.getByText("员工与架构", { exact: true })).toBeVisible()
   for (const name of ["员工", "组织架构"]) {
-    const { y, height } = await box(
-      sidebar.getByRole("link", { name, exact: true }),
-    )
+    const link = sidebar.getByRole("link", { name, exact: true })
+    const { y, height } = await box(link)
     expect(y).toBeGreaterThanOrEqual(0)
     expect(y + height).toBeLessThanOrEqual(desktop.height)
+    // A clipping scroll container keeps the box but hides the link.
+    await expect(link).toBeInViewport({ ratio: 1 })
   }
 })
