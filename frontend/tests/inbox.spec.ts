@@ -1127,6 +1127,11 @@ for (const viewport of viewports) {
     ).toBe(0)
 
     // Workload request: opened from its own inbox row, decided and read back.
+    await list
+      .getByRole("listitem")
+      .filter({ hasText: "负荷调整申请" })
+      .getByRole("button")
+      .click()
     await detail.getByRole("button", { name: "当屏审阅" }).click()
     await expectExact420()
     await drawer.getByTestId("approve-confirm-check").check()
