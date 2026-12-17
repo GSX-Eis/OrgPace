@@ -260,33 +260,6 @@ test("NERE-2796: weeks past the first 53 still add up and lock like the server",
   equal(weeksBetween("2026-12-21", "2027-12-28").length, 54)
 })
 
-test("NERE-2820: a self-reported week is locked by the cap the server applies", () => {
-  const own = {
-    is_own: true,
-    allocation_percent: 40,
-    window_start: "2026-12-21",
-  }
-  const hard = (rows: ReturnType<typeof invitationWeeks>) =>
-    approveHardLock(rows)
-  // 45% + 40% = 85%: over the regular 70%, fine with elastic load.
-  equal(hard(invitationWeeks([own], [], 45, "me", false)), "overCap")
-  equal(hard(invitationWeeks([own], [], 45, "me", true)), null)
-  equal(hard(invitationWeeks([own], [], 45, "me")), null)
-  // 30% + 40% = 70% sits on the regular cap and passes without elastic load.
-  equal(hard(invitationWeeks([own], [], 30, "me", false)), null)
-  // The week's own cap wins over the default when the server sent one.
-  const capped = {
-    week_start: "2026-12-21",
-    employee_id: "me",
-    before_percent: null,
-    regular_cap: 60,
-    elastic_cap: 80,
-  }
-  equal(hard(invitationWeeks([own], [capped], 30, "me", false)), "overCap")
-  equal(hard(invitationWeeks([own], [capped], 45, "me", true)), "overCap")
-  equal(hard(invitationWeeks([own], [capped], 35, "me", true)), null)
-})
-
 test("NERE-2820: self-reported load uses the owner's cap in either projection order", () => {
   const week_start = "2026-12-21"
   const own = { is_own: true, allocation_percent: 40, window_start: week_start }
@@ -338,4 +311,17 @@ test("NERE-2820: with no own row the organization cap decides and an unknown cap
   equal(lock(1, null), "overCap")
   equal(lock(45, null, true), null)
   equal(lock(65, null, true), "overCap")
+  // The owner's own row wins over the default, with and without elastic load.
+  const row = {
+    week_start: "2026-12-21",
+    employee_id: "me",
+    before_percent: null,
+    regular_cap: 60,
+    elastic_cap: 80,
+  }
+  const own60 = (self: number, elastic: boolean) =>
+    approveHardLock(invitationWeeks([own], [row], self, "me", elastic, 70))
+  equal(own60(30, false), "overCap")
+  equal(own60(45, true), "overCap")
+  equal(own60(35, true), null)
 })
