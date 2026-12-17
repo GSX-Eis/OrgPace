@@ -19,7 +19,7 @@ from app.domains.capacity.common import (
     set_week as set_week,
 )
 from app.domains.capacity.forecast import refresh_org_forecasts
-from app.domains.capacity.models import CapacityUnavailability
+from app.domains.capacity.models import CapacityUnavailability, CapacityWeek
 from app.domains.capacity.schemas import (
     UnavailabilityInput,
     UnavailabilityList,
@@ -45,11 +45,27 @@ def snapshot_employee_weeks(
     if sw > ew:
         return {}
     ls = calendar.loads(s, oid, [eid], sw, (ew - sw).days // 7 + 1)[eid]
+    confirmed_by = {
+        row.week_start: row.confirmed_by_user_id
+        for row in s.exec(
+            select(CapacityWeek).where(
+                CapacityWeek.org_id == oid,
+                CapacityWeek.employee_id == eid,
+                col(CapacityWeek.week_start) >= sw,
+                col(CapacityWeek.week_start) <= ew,
+            )
+        ).all()
+    }
     return {
         w.week_start.isoformat(): {
             "capacity_percent": w.capacity_percent,
             "other_percent": w.other_percent,
             "forecast_other_percent": w.forecast_other_percent,
+            # Original confirmation metadata, so a rollback never refreshes it.
+            "confirmed_at": w.confirmed_at.isoformat() if w.confirmed_at else None,
+            "confirmed_by_user_id": str(confirmed_by[w.week_start])
+            if w.week_start in confirmed_by
+            else None,
             "source": "confirmed"
             if w.other_percent is not None
             else (w.forecast_source or "unconfirmed"),

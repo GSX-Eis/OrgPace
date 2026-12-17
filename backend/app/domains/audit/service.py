@@ -173,6 +173,7 @@ def list_events(
         parse_id(e.actor_id) for e in events if e.actor_type == ActorKind.USER
     }
     user_ids |= {parse_id(d.get("user_id")) for d in role_details.values()}
+    user_ids |= {parse_id(e.details.get("acting_for_user_id")) for e in events}
     users: dict[UUID | None, User] = {
         u.id: u
         for u in session.exec(
@@ -277,9 +278,13 @@ def list_events(
         actor = (
             users.get(parse_id(e.actor_id)) if e.actor_type == ActorKind.USER else None
         )
+        acting_for = users.get(parse_id(e.details.get("acting_for_user_id")))
         data.append(
             AuditEventPublic(
                 **e.model_dump(exclude={"org_id", "actor_id"}),
+                acting_for_name=(acting_for.full_name or acting_for.username)
+                if acting_for
+                else None,
                 actor=AuditActor(
                     user_id=actor.id, username=actor.username, full_name=actor.full_name
                 )

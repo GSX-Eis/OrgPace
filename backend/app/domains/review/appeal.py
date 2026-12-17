@@ -12,6 +12,7 @@ from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
     ChangeItemEvidence,
+    ChangeOp,
     ProfileChangeRequest,
     RequestOrigin,
     RequestStatus,
@@ -20,6 +21,7 @@ from app.domains.change_request.models import (
 from app.domains.inbox.models import InboxKind
 from app.domains.inbox.service import notify
 from app.domains.org.models import Employee
+from app.domains.profile.models import ProfileClaim
 from app.domains.review.appeal_schemas import (
     AppealPublic,
     AppealResolution,
@@ -36,7 +38,11 @@ class AppealDisabled(HTTPException):
 
 class SelfAppealResolutionForbidden(HTTPException):
     def __init__(self) -> None:
-        super().__init__(403, "不能处理自己提出的申诉，请由另一位企业管理员处理")
+        super().__init__(
+            403,
+            "不能处理自己提出的申诉，请由另一位企业管理员处理",
+            headers={"X-Error-Code": "self_approval_forbidden"},
+        )
 
 
 def check_resolution_permission(
@@ -61,16 +67,23 @@ def _audit(session: Session, principal: Principal, row: ReviewAppeal) -> None:
     )
 
 
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def with_names(
     session: Session, principal: Principal, items: list[AppealPublic]
 ) -> list[AppealPublic]:
     """Attach display names so the admin queue needs no per-row lookups."""
     org = principal.org_id
-    names = {
-        id_: (employee_name, capability_name)
-        for id_, employee_name, capability_name in session.exec(
+    rows = {
+        row[0]: row
+        for row in session.exec(
             select(
-                ReviewAppeal.id, Employee.display_name, CapabilityDefinition.name
+                ReviewAppeal.id,
+                Employee.display_name,
+                CapabilityDefinition.name,
+                ChangeItem,
             ).where(
                 ReviewAppeal.org_id == org,
                 col(ReviewAppeal.id).in_([i.id for i in items]),
@@ -83,8 +96,38 @@ def with_names(
             )
         ).all()
     }
+    before = {
+        claim.id: claim
+        for claim in session.exec(
+            select(ProfileClaim).where(
+                ProfileClaim.org_id == org,
+                col(ProfileClaim.id).in_(
+                    {
+                        r[3].target_claim_id
+                        for r in rows.values()
+                        if r[3].target_claim_id
+                    }
+                ),
+            )
+        ).all()
+    }
     for item in items:
-        item.employee_name, item.capability_name = names[item.id]
+        if item.id not in rows:
+            continue
+        _, item.employee_name, item.capability_name, changed = rows[item.id]
+        old = before.get(changed.target_claim_id) if changed.target_claim_id else None
+        new = changed.after or {}
+        item.before_level = old.level if old else None
+        item.before_statement = old.statement if old else None
+        if changed.op == ChangeOp.ATTACH_EVIDENCE:  # judgment itself is unchanged
+            item.after_level, item.after_statement = (
+                item.before_level,
+                item.before_statement,
+            )
+        else:
+            item.after_level = _text(new.get("level"))
+            item.after_statement = _text(new.get("statement"))
+        item.employee_feedback = changed.objection
     return items
 
 

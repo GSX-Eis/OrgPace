@@ -343,6 +343,49 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
     assert _dp(pm, tx_db, pr2.id).status == PS.COMMITTED
 
 
+def test_nere2819_delegate_approval_audits_acting_for(
+    tx_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _Env(tx_db, "CB9")
+    managers = sorted(
+        (env.emp(f"Mgr{i}", env.da, mgr=True) for i in range(2)),
+        key=lambda m: str(m[0]),
+    )
+    (um_lo, _, pm_lo), (um_hi, em_hi, _) = managers
+    _, eb, pb = env.emp("Boss", env.da)
+    _, es, _ = env.emp("Sub", env.da)
+    _, _, pp = env.emp("Proposer", env.db_)
+    # The boss is the superior of the manager with the LARGER user id only, so the
+    # smallest-id manager (the old pick) is the wrong answer.
+    env.mk(om.ReportingLine, employee_id=em_hi, manager_employee_id=eb)
+    env.week(es, 10, um_hi)
+    g, w = env.gw(um_hi)
+    pr = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
+    real, calls = cg.reviewable_employees, []
+
+    def once(*args: Any) -> dict[UUID, UUID | None]:
+        # Any later resolution (e.g. after the signature is written) sees a changed org.
+        calls.append(1)
+        return real(*args) if len(calls) == 1 else {}
+
+    monkeypatch.setattr(cg, "reviewable_employees", once)
+    _dp(pb, tx_db, pr.id)  # the superior signs through the reporting line
+    assert len(calls) == 1  # authorization and audit share one resolution
+    monkeypatch.setattr(cg, "reviewable_employees", real)
+    pr2 = _pp(pp, tx_db, g.id, _p(es, w.id, 10), now=NOW + timedelta(minutes=1))
+    _dp(pm_lo, tx_db, pr2.id)  # a manager signs personally
+    feed = list_events(
+        tx_db, env.oid, action="collab.patch_decided", target_type="collab_patch"
+    ).data
+    by_target = {e.target_id: e for e in feed}
+    delegated, personal = by_target[str(pr.id)], by_target[str(pr2.id)]
+    assert delegated.details["acting_for_user_id"] == str(um_hi) != str(um_lo)
+    assert delegated.details["delegation_mode"] == "org_hierarchy"
+    assert delegated.acting_for_name == _q(tx_db, User, id=um_hi)[0].username
+    assert "acting_for_user_id" not in personal.details
+    assert personal.acting_for_name is None
+
+
 def test_c7_adr0046_confirms_only_managed_subordinate_forecast(tx_db: Session) -> None:
     env = _Env(tx_db, "C7")
     um, em_, pm = env.emp("Mgr", env.da, mgr=True)

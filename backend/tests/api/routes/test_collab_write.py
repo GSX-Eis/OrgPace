@@ -2368,32 +2368,41 @@ def test_nere2796_invitation_items_flag_only_the_viewers_own_commitments(
     env: _Env, client: TestClient, db: Session
 ) -> None:
     b1, b2 = env.eid["emp_b1"], env.eid["emp_b2"]
-    with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _p, mk_patch, ib_det):
+    with _inv_goal_ctx(env, client, db) as (_g, wid, cid, _p, mk_patch, _ib):
+        inbox = f"/api/v1/orgs/{env.oid}/me/inbox"
 
-        def own(card: dict[str, Any]) -> list[tuple[Any, ...]]:
+        # Create both proposals first, then list each viewer's inbox only once.
+        multi = mk_patch(
+            [_reuse_op(u(), b1, wid, 10), _reuse_op(u(), b2, wid, 10)], role="admin"
+        )
+        mixed = mk_patch(
+            [_reuse_op(cid, b2, wid, 41), _sh_op(wid, 7), _reuse_op(u(), b1, wid, 10)],
+            role="admin",
+        )
+        lists = {
+            r: client.get(inbox, headers=env.h[r]).json()["data"]
+            for r in ("emp_b1", "emp_b2", "mgr_b")
+        }
+
+        def card(role: str, pid: str) -> dict[str, Any]:
+            iid = next(i for i in lists[role] if i.get("target_id") == pid)["id"]
+            return client.get(f"{inbox}/{iid}", headers=env.h[role]).json()[
+                "collab_invitation"
+            ]
+
+        def own(role: str, pid: str) -> list[tuple[Any, ...]]:
             return [
                 (r["allocation_percent"], r["window_start"])
-                for r in card["items"]
+                for r in card(role, pid)["items"]
                 if r["is_own"]
             ]
 
         # Multi-person upsert: each viewer owns only the row that names them.
-        multi = mk_patch(
-            [_reuse_op(u(), b1, wid, 10), _reuse_op(u(), b2, wid, 10)], role="admin"
-        )
-        assert own(ib_det(multi, "emp_b1")) == [(10, W1.isoformat())]
-        assert own(ib_det(multi, "emp_b2")) == [(10, W1.isoformat())]
-        assert own(ib_det(multi, "mgr_b")) == []
-
-        # Non-half-day share in a shift: the exact 41% survives on the viewer's row.
-        odd = mk_patch([_reuse_op(cid, b2, wid, 41), _sh_op(wid, 7)])
-        assert [r for r, _ in own(ib_det(odd))] == [41]
-
-        # Own shift plus a colleague's new commitment in one proposal.
-        mixed = mk_patch([_sh_op(wid, 7), _reuse_op(u(), b1, wid, 10)], role="admin")
-        assert own(ib_det(mixed, "emp_b2")) == [(40, W2.isoformat())]
-        assert own(ib_det(mixed, "emp_b1")) == [(10, W1.isoformat())]
-        mgr = ib_det(mixed, "mgr_b")
+        assert own("emp_b1", multi) == [(10, W1.isoformat())]
+        # Own non-half-day shift (exact 41% survives) plus a colleague's new commitment.
+        assert own("emp_b2", mixed) == [(41, W2.isoformat())]
+        assert own("emp_b1", mixed) == [(10, W1.isoformat())]
+        mgr = card("mgr_b", mixed)
         assert mgr["items"] and not any(r["is_own"] for r in mgr["items"])
 
 

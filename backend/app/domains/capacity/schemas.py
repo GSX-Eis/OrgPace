@@ -155,6 +155,8 @@ class WorkloadRequestPublic(BaseModel):
     decided_for_user_id: UUID | None
     decision_note: str | None
     decided_at: datetime | None
+    projected_max_total_percent: int | None = None
+    has_platform_baseline: bool = True
 
 
 class WorkloadRequestPreviewWeek(BaseModel):

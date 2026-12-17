@@ -113,6 +113,26 @@ def _approval_blocker(
     return None
 
 
+def _preview_line(name: str, item: ChangeItem, before: ProfileClaim | None) -> str:
+    """One summary line per item; statement-only edits must not look like no-ops."""
+    level = before.level if before else None
+    after = item.after or {}
+    new_level = level if item.op == ChangeOp.ATTACH_EVIDENCE else after.get("level")
+    note = (
+        tr("仅补充依据")
+        if item.op == ChangeOp.ATTACH_EVIDENCE
+        else tr("移除判断")
+        if item.op == ChangeOp.RETRACT
+        else tr("陈述更新")
+        if before is not None
+        and new_level == level
+        and after.get("statement") != before.statement
+        else ""
+    )
+    line = f"{name}：{level or '—'} → {new_level or '—'}"
+    return f"{line}（{note}）" if note else line
+
+
 class _BatchFacts(NamedTuple):
     item_ids: list[UUID]
     preview: list[str]
@@ -170,16 +190,10 @@ def _batch_facts(
             )
             for i, d in items
         )
-        preview = []
-        for item, definition in items:
-            before = current.get(definition.key)
-            level = before.level if before else None
-            after = (
-                level
-                if item.op == ChangeOp.ATTACH_EVIDENCE
-                else (item.after or {}).get("level")
-            )
-            preview.append(f"{definition.name}：{level or '—'} → {after or '—'}")
+        preview = [
+            _preview_line(definition.name, item, current.get(definition.key))
+            for item, definition in items
+        ]
         reasons = [
             message
             for failed, message in (
@@ -696,6 +710,20 @@ def batch_approve(
         .order_by(col(Employee.id))
         .with_for_update()
     ).all()
+    by_id = {r.id: r for r in requests}
+    subjects: set[UUID] = set()
+    for index, item in enumerate(body.items):
+        # A second version for the same person would block the first one's 24h rollback.
+        if (subject := by_id[item.request_id].subject_employee_id) in subjects:
+            raise InvalidItems(
+                [
+                    {
+                        "index": index,
+                        "message": tr("同一员工在一次批量中只能包含一项请求"),
+                    }
+                ]
+            )
+        subjects.add(subject)
     facts = _batch_facts(session, principal, requests, reviewers)
     errors: list[dict[str, int | str]] = [
         {"index": index, "message": reason}
@@ -704,7 +732,6 @@ def batch_approve(
     ]
     if errors:
         raise InvalidItems(errors)
-    by_id = {r.id: r for r in requests}
     names = _user_names(
         session, {u for u in reviewers.values() if u} - {principal.user_id}
     )
