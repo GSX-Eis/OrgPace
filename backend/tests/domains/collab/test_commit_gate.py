@@ -343,7 +343,9 @@ def test_c6_approval_commit_guards_and_dynamic_revalidation(tx_db: Session) -> N
     assert _dp(pm, tx_db, pr2.id).status == PS.COMMITTED
 
 
-def test_nere2819_delegate_approval_audits_acting_for(tx_db: Session) -> None:
+def test_nere2819_delegate_approval_audits_acting_for(
+    tx_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = _Env(tx_db, "CB9")
     managers = sorted(
         (env.emp(f"Mgr{i}", env.da, mgr=True) for i in range(2)),
@@ -359,7 +361,17 @@ def test_nere2819_delegate_approval_audits_acting_for(tx_db: Session) -> None:
     env.week(es, 10, um_hi)
     g, w = env.gw(um_hi)
     pr = _pp(pp, tx_db, g.id, _p(es, w.id, 20))
+    real, calls = cg.reviewable_employees, []
+
+    def once(*args: Any) -> dict[UUID, UUID | None]:
+        # Any later resolution (e.g. after the signature is written) sees a changed org.
+        calls.append(1)
+        return real(*args) if len(calls) == 1 else {}
+
+    monkeypatch.setattr(cg, "reviewable_employees", once)
     _dp(pb, tx_db, pr.id)  # the superior signs through the reporting line
+    assert len(calls) == 1  # authorization and audit share one resolution
+    monkeypatch.setattr(cg, "reviewable_employees", real)
     pr2 = _pp(pp, tx_db, g.id, _p(es, w.id, 10), now=NOW + timedelta(minutes=1))
     _dp(pm_lo, tx_db, pr2.id)  # a manager signs personally
     feed = list_events(

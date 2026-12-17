@@ -2610,11 +2610,30 @@ def decide_patch(
         pr.proposed_by_user_id,
     )
     matched, self_err = [], None
+    # One routing resolution feeds both the authorization below and the audit trail.
+    open_subjects = {
+        r.subject_employee_id
+        for r in plan.required_approvals
+        if r.approval_role == cp.ApprovalRole.MANAGER_OF_PERSON
+        and r.subject_employee_id is not None
+        and _rk(r) not in done
+    }
+    represented_by = (
+        reviewable_employees(session, principal, open_subjects) if open_subjects else {}
+    )
+    can_review_ids = {e for e, m in represented_by.items() if m is not None}
     for req in plan.required_approvals:
         if _rk(req) in done:
             continue
         try:
-            va(session, principal, req, org_id=oid, proposed_by_user_id=pb)
+            va(
+                session,
+                principal,
+                req,
+                org_id=oid,
+                proposed_by_user_id=pb,
+                can_review_emp_ids=can_review_ids,
+            )
             matched.append(req)
         except cp.SelfApprovalForbidden as exc:
             self_err = exc
@@ -2751,20 +2770,15 @@ def decide_patch(
     }
     if pr.patch_group_id is not None:
         det["patch_group_id"] = str(pr.patch_group_id)
-    # Server-derived: the manager each signed subject's delegate stands in for.
-    subjects = {
-        r.subject_employee_id
+    # Server-derived from the same routing result that authorized this signature.
+    if represented := {
+        m
         for r in to_rec
         if r.approval_role == cp.ApprovalRole.MANAGER_OF_PERSON
         and r.subject_employee_id is not None
-    }
-    if subjects and (
-        represented := {
-            m
-            for m in reviewable_employees(session, principal, subjects).values()
-            if m is not None and m != uid
-        }
-    ):
+        and (m := represented_by.get(r.subject_employee_id)) is not None
+        and m != uid
+    }:
         det["acting_for_user_id"] = str(min(represented, key=str))
         det["delegation_mode"] = "org_hierarchy"
     _audit(actor, session, "collab.patch_decided", pr.id, {**det, "decision": out_dec})
