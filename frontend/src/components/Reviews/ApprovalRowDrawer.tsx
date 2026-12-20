@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 import {
@@ -12,6 +12,10 @@ import { previewCovers } from "@/components/Capacity/Approvals"
 import { capacityKeys } from "@/components/Capacity/queries"
 import { formatCapacityPercent } from "@/components/Capacity/shared"
 import { getOrCreateIdempotencyKey } from "@/components/Collab/CollabApprovalPanel"
+import {
+  patchSummaryLines,
+  patchWorkTitles,
+} from "@/components/Collab/plainLabels"
 import { SetupError } from "@/components/Setup/SetupError"
 import { ApprovalReviewDrawer } from "./ApprovalReviewDrawer"
 import { localizePreview } from "./ApprovalWorkbench"
@@ -22,6 +26,7 @@ import {
   worstImpact,
 } from "./approvalGates"
 import type { ApprovalRow } from "./approvalRows"
+import { decisionMessage, useDecisionFeedback } from "./decisionFeedback"
 import { ProfileDrawerDecision } from "./ProfileDrawerDecision"
 
 type RowOf<K extends ApprovalRow["kind"]> = Extract<ApprovalRow, { kind: K }>
@@ -103,6 +108,7 @@ function ProfileDrawer({
             key={row.key}
             orgId={orgId}
             requestId={row.id}
+            employeeName={r.employee_name}
             revocable={revocable}
             onDecided={onDecided}
           />
@@ -181,7 +187,7 @@ function WorkloadDrawer({
   onClose,
 }: Ctx & { row: RowOf<"workload"> }) {
   const { t } = useTranslation()
-  const client = useQueryClient()
+  const feedback = useDecisionFeedback(orgId)
   const request: WorkloadRequestPublic = row.source
   // Authorized by the request itself, like the list view, so delegates see every week.
   const preview = useQuery({
@@ -211,10 +217,20 @@ function WorkloadDrawer({
         path: { org_id: orgId, request_id: request.id },
         body: v,
       }),
-    onSuccess: async () => {
-      await client.invalidateQueries()
-      onDecided()
+    onSuccess: (_data, v) => {
+      const verdict = v.approve ? "approved" : "rejected"
+      const subject = t("reviews.feedback.workloadSubject", {
+        name: request.employee_name || t("capacity.approvals.employeeFallback"),
+        percent: formatCapacityPercent(request.requested_percent),
+      })
+      return feedback.decided(
+        { kind: "workload", id: request.id },
+        verdict,
+        decisionMessage(t, verdict, subject, revocable),
+        onDecided,
+      )
     },
+    onError: feedback.failed,
   })
   return (
     <ApprovalReviewDrawer
@@ -271,10 +287,11 @@ function CollabDrawer({
   onClose,
 }: Ctx & { row: RowOf<"collab"> }) {
   const { t } = useTranslation()
-  const client = useQueryClient()
+  const feedback = useDecisionFeedback(orgId)
   const p: PatchOut = row.source
   const impacts = p.load_impact ?? []
   const project = p.goal_title || p.new_goal?.title || undefined
+  const percent = requestedPercent(p.ops)
   const decide = useMutation({
     mutationFn: (v: { d: "approved" | "rejected"; reason: string | null }) =>
       CollabService.decideCollabPatch({
@@ -288,11 +305,27 @@ function CollabDrawer({
           allow_elastic: Boolean(p.allow_elastic),
         },
       }),
-    onSuccess: async (_data, v) => {
+    onSuccess: (_data, v) => {
       decisionKeys.delete(`${p.id}:${v.d}`)
-      await client.invalidateQueries()
-      onDecided()
+      const summary =
+        percent !== undefined
+          ? formatCapacityPercent(percent)
+          : patchSummaryLines(p.ops, { workTitles: patchWorkTitles(p.ops) })[0]
+      const subject = [
+        !p.has_redacted_cross_department && p.proposed_by_name?.trim(),
+        project ?? t("reviews.gate.impactHeading"),
+        summary,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+      return feedback.decided(
+        { kind: "collab", id: p.id },
+        v.d,
+        decisionMessage(t, v.d, subject, "none"),
+        onDecided,
+      )
     },
+    onError: feedback.failed,
   })
   const worst = worstImpact(impacts)
   // Any pending self_consent (alone or with a manager/owner signature) is

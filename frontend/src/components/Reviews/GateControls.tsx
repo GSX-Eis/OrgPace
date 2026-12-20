@@ -1,7 +1,7 @@
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
-const REVOKE_NOTE = {
+export const REVOKE_NOTE = {
   admin: "reviews.gate.revokeNote",
   request: "reviews.gate.revokeNoteRequest",
   none: "reviews.gate.revokeNoteNone",

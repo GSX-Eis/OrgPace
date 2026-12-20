@@ -3,7 +3,18 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { test } from "node:test"
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
-import type { WorkloadRequestPublic } from "@/client"
+import type {
+  PatchOut,
+  PendingReviews,
+  ReviewSummary,
+  WorkloadRequestList,
+  WorkloadRequestPublic,
+} from "@/client"
+import {
+  buildApprovalRows,
+  summarizeRows,
+} from "@/components/Reviews/approvalRows"
+import { settleDecision } from "@/components/Reviews/decisionFeedback"
 import {
   pendingApprovalGates,
   summarizePendingApprovals,
@@ -403,4 +414,167 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     encoding: "utf8",
   })
   equal(result.status, 0, result.stderr || result.stdout)
+})
+
+// NERE-2879 SF-1/SF-2: a decided row leaves every pending source at once, so the
+// summary cards and the sidebar badge drop together and a slow poll cannot undo it.
+test("NERE-2879: settleDecision drops the row and both counts, even over a slow in-flight poll", async () => {
+  const client = new QueryClient()
+  const profileKey = ["reviews", "org-1"]
+  const workloadKey = ["capacity", "org-1", "requests"]
+  const collabKey = ["collab", "org-1", "pending-for-me", "workbench"]
+  const profiles = ["r1", "r2"].map((id) => ({
+    id,
+    can_decide: true,
+  })) as ReviewSummary[]
+  const stale: PendingReviews = { data: profiles, count: 2 }
+  client.setQueryData(profileKey, stale)
+  client.setQueryData<WorkloadRequestList>(workloadKey, {
+    count: 2,
+    data: ["w1", "w2"].map((id) => ({
+      id,
+      status: "pending",
+    })) as WorkloadRequestPublic[],
+  })
+  client.setQueryData<PatchOut[]>(collabKey, [
+    { id: "p1", status: "pending" },
+    { id: "p2", status: "pending" },
+  ] as PatchOut[])
+  const view = () => {
+    const reviews = client.getQueryData<PendingReviews>(profileKey)
+    const requests = client.getQueryData<WorkloadRequestList>(workloadKey)
+    const summary = summarizePendingApprovals({
+      canReview: true,
+      capacityEnabled: true,
+      profileCount: reviews?.count ?? 0,
+      workloads: requests?.data,
+    })
+    const rows = buildApprovalRows({
+      profiles: reviews?.data,
+      workloads: summary.pendingWorkloads,
+      patches: client.getQueryData<PatchOut[]>(collabKey),
+    })
+    return { badge: summary.totalCount, all: summarizeRows(rows).all }
+  }
+  deepEqual(view(), { badge: 4, all: 6 })
+
+  // The 30s poll is mid-flight with the old list when the decision is saved.
+  let answer!: (value: PendingReviews) => void
+  const poll = client
+    .fetchQuery({
+      queryKey: profileKey,
+      staleTime: 0,
+      queryFn: () =>
+        new Promise<PendingReviews>((resolve) => (answer = resolve)),
+    })
+    .catch(() => undefined)
+  await settleDecision(
+    client,
+    "org-1",
+    { kind: "profile", id: "r1" },
+    "approved",
+  )
+  answer(stale)
+  await poll
+  deepEqual(
+    client.getQueryData<PendingReviews>(profileKey)?.data.map((r) => r.id),
+    ["r2"],
+  )
+  deepEqual(view(), { badge: 3, all: 5 })
+
+  // Workload: the request stays cached for the capacity pages but is no longer pending.
+  await settleDecision(
+    client,
+    "org-1",
+    { kind: "workload", id: "w1" },
+    "rejected",
+  )
+  deepEqual(
+    client
+      .getQueryData<WorkloadRequestList>(workloadKey)
+      ?.data.map((r) => r.status),
+    ["returned", "pending"],
+  )
+  deepEqual(view(), { badge: 2, all: 4 })
+
+  // Collaboration is in the cards only, never in the badge.
+  await settleDecision(
+    client,
+    "org-1",
+    { kind: "collab", id: "p1" },
+    "approved",
+  )
+  deepEqual(view(), { badge: 2, all: 3 })
+
+  client.clear()
+})
+
+// NERE-2879 SF-4/SF-5: a direct or reloaded detail page is never blank or an endless skeleton.
+test("NERE-2879: /reviews/$requestId tells loading, failure and no-org apart, with retry and a way back", () => {
+  const frontendDir = path.resolve(import.meta.dirname, "../..")
+  const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"; import { AxiosError } from "axios";
+const real = await import("@tanstack/react-router"), React = await import("react"), { QueryClient, QueryObserver } = await import("@tanstack/query-core");
+mock.module("@tanstack/react-router", () => ({ ...real, createFileRoute: () => (opts) => ({ options: opts, useParams: () => ({ requestId: "r1" }) }), Link: ({ to, children }) => createElement("a", { href: to }, children) }));
+let orgState = { org: undefined, isPending: true, isError: false, refetch: async () => {}, roles: [] }, query = { isPending: true }, detailOptions, cache = {}, retryClick, forceStalled = false;
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => orgState }));
+mock.module("@/hooks/useReviews", () => ({ useReviews: () => ({ data: undefined }) }));
+mock.module("react", () => ({ ...React, useState: (v) => [typeof v === "boolean" && forceStalled ? true : v, () => {}] }));
+mock.module("@/components/ui/button", () => ({ Button: ({ onClick, children }) => { if (onClick) retryClick = onClick; return children } }));
+mock.module("@tanstack/react-query", () => ({ useQuery: (options) => (detailOptions = options, query), useMutation: () => ({ isSuccess: false }), useQueryClient: () => cache }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+const { Route } = await import("./src/routes/_layout/reviews.$requestId.tsx");
+const page = () => renderToStaticMarkup(createElement(Route.options.component));
+const back = (h) => /<a href="\\/reviews"[^>]*>返回待审批<\\/a>/.test(h);
+const failed = (status, headers = {}) => ({ isPending: false, isError: true, error: new AxiosError("x", "ERR", {}, {}, { status, headers, data: {}, statusText: "", config: {} }) });
+let h = page(); equal(h.length > 0 && h.includes('role="status"'), true);
+orgState = { ...orgState, org: undefined, isPending: false, isError: true };
+h = page(); equal(h.includes('role="alert"') && h.includes("重试") && back(h), true);
+orgState = { ...orgState, isError: false }; h = page(); equal(h.includes("<h1"), true);
+orgState = { org: { id: "o1" }, isPending: false, isError: false, refetch: async () => {}, roles: [] };
+h = page(); equal(h.includes('role="status"'), true); equal(h.includes('role="alert"'), false);
+for (const [status, copy] of [[403, "你没有审批该申请的权限"], [404, "该申请不存在或已撤回"], [500, "审批详情加载失败"]]) {
+  query = failed(status); h = page();
+  equal(h.includes(copy), true, String(status)); equal(h.includes("重试"), true, String(status)); equal(back(h), true, String(status));
+  equal(h.includes("self-approval-forbidden"), false);
+}
+query = failed(403); equal(page().includes("可能已被处理"), true);
+query = failed(500); equal(page().includes("可能已被处理"), false);
+query = failed(403, { "x-error-code": "self_approval_forbidden" }); h = page();
+equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true);
+equal(back(h), true); equal(h.includes("重试"), false); equal(h.includes("border-destructive/50"), true);
+forceStalled = true;
+let attempts = 0; cache = new QueryClient();
+const obs = new QueryObserver(cache, { queryKey: ["review", "o1", "r1"], retry: false, queryFn: () => ++attempts === 1 ? new Promise(() => {}) : Promise.resolve("fresh") });
+const unsub = obs.subscribe(() => {});
+try { query = obs.getCurrentResult(); equal(page().includes("加载超时"), true); await retryClick(); equal(attempts, 2); } finally { unsub(); cache.clear(); }
+const sdk = await import("@/client");
+let reads = 0, aborted = false;
+mock.module("@/client", () => ({ ...sdk, ReviewsService: { getReview: ({ signal }) => ++reads === 1 ? new Promise((_, reject) => signal?.addEventListener("abort", () => { aborted = true; reject(new Error("cancelled")); })) : Promise.resolve({ data: { id: "r1" } }) } }));
+orgState = { org: { id: "o1" }, isPending: false, isError: false, roles: [] };
+query = { isPending: true }; page();
+cache = new QueryClient();
+const transport = new QueryObserver(cache, detailOptions);
+const dispose = transport.subscribe(() => {});
+try { query = transport.getCurrentResult(); equal(page().includes("加载超时"), true); await retryClick(); equal(reads, 2); equal(aborted, true); equal(transport.getCurrentResult().data?.id, "r1"); } finally { dispose(); cache.clear(); }`
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(result.status, 0, result.stderr || result.stdout)
+  // Real useOrg memberships query must abort the stalled HTTP request on retry.
+  const orgScript = `import { mock } from "bun:test"; import { equal } from "node:assert/strict";
+const React = await import("react"), { QueryClient, QueryObserver } = await import("@tanstack/query-core"), sdk = await import("@/client");
+let orgReads = 0, orgAborted = false, membershipOpts;
+mock.module("react", () => ({ ...React, useEffect: () => {} }));
+mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
+mock.module("@tanstack/react-query", () => ({ useQueryClient: () => ({}), useQuery: (o) => { if (o.queryKey?.[0] === "memberships") membershipOpts = o; return { data: undefined, isPending: true, isSuccess: false }; } }));
+mock.module("@/client", () => ({ ...sdk, MeService: { readMemberships: ({ signal }) => ++orgReads === 1 ? new Promise((_, reject) => signal?.addEventListener("abort", () => { orgAborted = true; reject(new Error("cancelled")); })) : Promise.resolve({ data: [{ org: { id: "o2" }, roles: [] }] }) } }));
+const { useOrg } = await import("./src/hooks/useOrg.ts"); useOrg();
+const cache = new QueryClient(), obs = new QueryObserver(cache, membershipOpts), unsub = obs.subscribe(() => {});
+try { await cache.cancelQueries({ queryKey: ["memberships"] }); await obs.getCurrentResult().refetch(); equal(orgReads, 2); equal(orgAborted, true); equal(obs.getCurrentResult().data?.[0]?.org?.id, "o2"); } finally { unsub(); cache.clear(); }`
+  const orgRun = spawnSync(process.execPath, ["-e", orgScript], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(orgRun.status, 0, orgRun.stderr || orgRun.stdout)
 })

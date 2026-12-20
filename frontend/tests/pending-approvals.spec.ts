@@ -195,3 +195,167 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
     expect(appealRequests).toEqual([])
   }
 })
+
+test("审批抽屉提交：成功即移除并提示，失败保留现场且不误扣计数", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000)
+  const { base, open } = await setupProjectManagers(request)
+  const rows = ["合成员工甲", "合成员工乙"].map((name) => ({
+    id: crypto.randomUUID(),
+    employee_name: name,
+    department_name: "平台研发部",
+    submitted_via: "web",
+    submitted_at: new Date().toISOString(),
+    item_count: 1,
+    owner_reviewed: true,
+    can_decide: true,
+    revision: 1,
+  }))
+  const [first, second] = rows
+  const pending = new Set(rows.map((row) => row.id))
+  const posts: Record<string, number> = {}
+  let listReads = 0
+  await page.route(`**${base}/reviews`, (route) => {
+    listReads += 1
+    const data = rows.filter((row) => pending.has(row.id))
+    return route.fulfill({ json: { count: data.length, data } })
+  })
+  for (const row of rows) {
+    await page.route(`**${base}/reviews/${row.id}`, (route) =>
+      route.fulfill({
+        json: {
+          id: row.id,
+          revision: 1,
+          submitted_via: "web",
+          owner_reviewed: true,
+          items: [
+            {
+              after: {
+                id: crypto.randomUUID(),
+                op: "add",
+                capability: { name: "合成能力", level_rubric: null },
+                after: {
+                  statement: "合成陈述",
+                  level: "routine",
+                  assessment_status: "confirmed",
+                },
+              },
+              approvable: true,
+            },
+          ],
+        },
+      }),
+    )
+    await page.route(`**${base}/reviews/${row.id}/decisions`, (route) => {
+      posts[row.id] = (posts[row.id] ?? 0) + 1
+      // The second request fails once, then the same decision goes through.
+      if (row === second && posts[row.id] === 1)
+        return route.fulfill({
+          status: 500,
+          json: { detail: "合成服务暂不可用" },
+        })
+      pending.delete(row.id)
+      return route.fulfill({ json: {} })
+    })
+  }
+
+  await open(page, "B", "/reviews")
+  const sidebar = page.getByRole("navigation", { name: "空间导航" })
+  const badge = (count: number) =>
+    sidebar.getByRole("link", { name: `待审批 ${count}`, exact: true })
+  const drawer = page.getByRole("dialog")
+  await expect(badge(2)).toBeVisible()
+
+  // 批准：行立即消失，卡片与侧栏同步减一，绿色提示写明动作、对象与撤回规则。
+  await queueRow(page, "profile", first.id).getByRole("button").first().click()
+  await drawer.getByTestId("item-approved").click()
+  await drawer.getByTestId("approve-confirm-check").check()
+  const readsBefore = listReads
+  await drawer.getByTestId("profile-decision-submit").click()
+  await expect(
+    page.getByText("已批准：合成员工甲 · 合成能力 → routine"),
+  ).toContainText("审计日志")
+  await expect(drawer).toHaveCount(0)
+  await expect(queueRow(page, "profile", first.id)).toHaveCount(0)
+  await expect(page.getByTestId("summary-card-all")).toContainText(
+    "全部待审批1 项可决策1",
+  )
+  await expect(badge(1)).toBeVisible()
+  // 服务端复读后该条也不回流，且没有重复提交。
+  await expect.poll(() => listReads).toBeGreaterThan(readsBefore)
+  await expect(queueRow(page, "profile", first.id)).toHaveCount(0)
+  expect(posts[first.id]).toBe(1)
+
+  // 失败：红色提示说明原因，抽屉与已填理由保留，列表与计数不变。
+  await queueRow(page, "profile", second.id).getByRole("button").first().click()
+  await drawer.getByTestId("item-rejected").click()
+  await drawer.getByLabel("合成能力的原因").fill("请补充独立完成的依据")
+  await drawer.getByTestId("profile-decision-submit").click()
+  await expect(page.getByText("合成服务暂不可用").first()).toBeVisible()
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByLabel("合成能力的原因")).toHaveValue(
+    "请补充独立完成的依据",
+  )
+  await expect(queueRow(page, "profile", second.id)).toHaveCount(1)
+  await expect(page.getByTestId("summary-card-all")).toContainText(
+    "全部待审批1 项可决策1",
+  )
+
+  // 同一决定重试成功后才移除，并提示已退回修改。
+  await drawer.getByTestId("profile-decision-submit").click()
+  await expect(page.getByText("已拒绝：合成员工乙 · 合成能力")).toBeVisible()
+  await expect(queueRow(page, "profile", second.id)).toHaveCount(0)
+  expect(posts[second.id]).toBe(2)
+})
+
+test("审批详情页直达：已处理、无权、超时都有明确提示、重试与返回出口", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000)
+  const { base, open } = await setupProjectManagers(request)
+  const id = crypto.randomUUID()
+  const url = `**${base}/reviews/${id}`
+  const alert = page.getByRole("alert")
+  const retry = page.getByRole("button", { name: "重试", exact: true })
+  const back = page.getByRole("link", { name: "返回待审批", exact: true })
+  await open(page, "B", "/reviews")
+
+  // 404 后重试得到 403：每次都换成对应提示，且都能回到队列。
+  let reads = 0
+  await page.route(url, (route) =>
+    route.fulfill({
+      status: ++reads === 1 ? 404 : 403,
+      json: { detail: "不可用" },
+    }),
+  )
+  await page.goto(`/reviews/${id}`)
+  await expect(alert).toContainText("该申请不存在或已撤回")
+  await expect(alert).toContainText("可能已被处理")
+  await expect(back).toBeVisible()
+  await retry.click()
+  await expect(alert).toContainText("你没有审批该申请的权限")
+  await back.click()
+  await expect(page).toHaveURL("/reviews")
+
+  await page.unroute(url)
+  // 同一个拦截器挂起首个请求：超时后点重试必须真正发出第二个请求。
+  let stalledReads = 0
+  await page.route(url, (route) => {
+    stalledReads += 1
+    if (stalledReads === 1) return
+    return route.fulfill({ status: 500, json: { detail: "合成故障" } })
+  })
+  await page.clock.install()
+  await page.goto(`/reviews/${id}`)
+  await expect(page.getByRole("status", { name: "正在加载" })).toBeVisible()
+  await page.clock.fastForward(16_000)
+  await expect(alert).toContainText("加载超时")
+  expect(stalledReads).toBe(1)
+  await retry.click()
+  await expect.poll(() => stalledReads).toBe(2)
+  await expect(alert).toContainText("审批详情加载失败")
+  await expect(back).toBeVisible()
+})

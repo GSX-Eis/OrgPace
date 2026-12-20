@@ -3,7 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router"
 import { isAxiosError } from "axios"
 import type { TFunction } from "i18next"
 import { ArrowLeft, ArrowRight, FileText } from "lucide-react"
-import { useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   type DecisionInput,
@@ -18,7 +18,8 @@ import {
 } from "@/components/Common/WorkbenchPrimitives"
 import { EvidenceSheet } from "@/components/Profile/EvidenceSheet"
 import { LevelBadge } from "@/components/Profile/LevelBadge"
-import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import { OrgState } from "@/components/Profile/OrgState"
+import { ProfileLoading } from "@/components/Profile/QueryState"
 import { RequestSourceBadge } from "@/components/Profile/RequestTimeline"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
 import { classifyReviewError } from "@/components/Reviews/approvalGates"
@@ -54,16 +55,88 @@ function approvalStatusHint(
   }
 }
 
+/** A load that gets no answer for this long is treated as failed, never as endless loading. */
+const STALL_MS = 15000
+
+function useStalled(active: boolean) {
+  const [stalled, setStalled] = useState(false)
+  useEffect(() => {
+    if (!active) return setStalled(false)
+    if (stalled) return
+    const timer = setTimeout(() => setStalled(true), STALL_MS)
+    return () => clearTimeout(timer)
+  }, [active, stalled])
+  return { stalled, restart: () => setStalled(false) }
+}
+
+/** Never a blank page: say what happened, retry, or leave for the queue. */
+function ReviewNotice({
+  children,
+  onRetry,
+  self,
+}: {
+  children: ReactNode
+  onRetry: () => void
+  self?: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      role="alert"
+      data-testid={self ? "self-approval-forbidden" : undefined}
+      className={cn(
+        "space-y-4",
+        self &&
+          "rounded-md border border-destructive/50 bg-destructive/10 p-4 text-destructive",
+      )}
+    >
+      {children}
+      <div className="flex flex-wrap gap-2">
+        {!self && (
+          <Button variant="outline" onClick={onRetry}>
+            {t("common.actions.retry")}
+          </Button>
+        )}
+        <Button asChild variant="outline">
+          <Link to="/reviews">{t("reviews.detail.backToReviews")}</Link>
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function ReviewPage() {
-  const { org } = useOrg()
+  const { t } = useTranslation()
+  const cache = useQueryClient()
+  const { org, isPending, isError, refetch } = useOrg()
   const { requestId } = Route.useParams()
-  return org ? (
-    <ReviewForm
-      key={`${org.id}:${requestId}`}
-      orgId={org.id}
-      requestId={requestId}
-    />
-  ) : null
+  const { stalled, restart } = useStalled(!org && isPending)
+  if (org)
+    return (
+      <ReviewForm
+        key={`${org.id}:${requestId}`}
+        orgId={org.id}
+        requestId={requestId}
+      />
+    )
+  const retryOrg = async () => {
+    restart()
+    if (stalled) await cache.cancelQueries({ queryKey: ["memberships"] })
+    await refetch()
+  }
+  if (stalled || isError)
+    return (
+      <ReviewNotice onRetry={retryOrg}>
+        <p>
+          {t(
+            stalled
+              ? "reviews.detail.fallback.timeout"
+              : "common.nav.orgState.loadFailed",
+          )}
+        </p>
+      </ReviewNotice>
+    )
+  return <OrgState />
 }
 
 const decisionStyles: Record<DecisionInput["decision"], string> = {
@@ -97,15 +170,18 @@ function ReviewForm({
   const [revision, setRevision] = useState(0)
   const [stale, setStale] = useState(false)
   const [evidenceId, setEvidenceId] = useState<string | null>(null)
+  const queryKey = ["review", orgId, requestId]
   const query = useQuery({
-    queryKey: ["review", orgId, requestId],
+    queryKey,
     // Review access can expire; discard restricted content when its view closes.
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: async () => (await ReviewsService.getReview({ path })).data,
+    queryFn: async ({ signal }) =>
+      (await ReviewsService.getReview({ path, signal })).data,
     retry: false,
   })
+  const { stalled, restart } = useStalled(query.isPending)
   const mutation = useMutation({
     mutationFn: () =>
       ReviewsService.decide({
@@ -148,40 +224,43 @@ function ReviewForm({
         </Link>
       </div>
     )
-  if (query.isPending) return <ProfileLoading />
+  const retry = async () => {
+    restart()
+    if (stalled) await cache.cancelQueries({ queryKey, exact: true })
+    await query.refetch()
+  }
+  if (query.isPending)
+    return stalled ? (
+      <ReviewNotice onRetry={retry}>
+        <p>{t("reviews.detail.fallback.timeout")}</p>
+      </ReviewNotice>
+    ) : (
+      <ProfileLoading />
+    )
   if (query.isError) {
     const kind = classifyReviewError(query.error)
-    if (kind !== "other")
-      return (
-        <div
-          role="alert"
-          data-testid={kind === "self" ? "self-approval-forbidden" : undefined}
-          className={cn(
-            "space-y-4",
-            kind === "self" &&
-              "rounded-md border border-destructive/50 bg-destructive/10 p-4 text-destructive",
-          )}
-        >
-          {kind === "self" && (
-            <p className="font-semibold">
-              {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
-            </p>
-          )}
-          <p>
-            {t(
-              {
-                self: "reviews.gate.selfBody",
-                forbidden: "reviews.gate.forbiddenError",
-                notFound: "reviews.gate.notFoundError",
-              }[kind],
-            )}
+    return (
+      <ReviewNotice onRetry={retry} self={kind === "self"}>
+        {kind === "self" && (
+          <p className="font-semibold">
+            {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
           </p>
-          <Link className="text-primary underline" to="/reviews">
-            {t("reviews.detail.backToReviews")}
-          </Link>
-        </div>
-      )
-    return <ProfileError retry={() => query.refetch()} />
+        )}
+        <p>
+          {t(
+            {
+              self: "reviews.gate.selfBody",
+              forbidden: "reviews.gate.forbiddenError",
+              notFound: "reviews.gate.notFoundError",
+              other: "reviews.detail.fallback.loadFailed",
+            }[kind],
+          )}
+        </p>
+        {(kind === "forbidden" || kind === "notFound") && (
+          <p className="text-sm">{t("reviews.detail.fallback.handled")}</p>
+        )}
+      </ReviewNotice>
+    )
   }
   const items = query.data.items
     .filter((item) => !item.after.decision)
