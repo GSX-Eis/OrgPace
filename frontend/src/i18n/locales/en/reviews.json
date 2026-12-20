@@ -195,7 +195,7 @@
     "mixed": "Review submitted: {{subject}}",
     "itemApproved": "{{name}} → {{level}}",
     "itemRejected": "{{name}} (rejected)",
-    "workloadSubject": "{{name}} · requested load {{percent}}%",
+    "workloadSubject": "{{name}} · requested load {{percent}}",
     "returnedNote": "Rejected items were sent back; the requester can revise and resubmit."
   }
 }

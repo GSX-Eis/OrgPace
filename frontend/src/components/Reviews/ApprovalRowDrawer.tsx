@@ -26,7 +26,11 @@ import {
   worstImpact,
 } from "./approvalGates"
 import type { ApprovalRow } from "./approvalRows"
-import { decisionMessage, useDecisionFeedback } from "./decisionFeedback"
+import {
+  assertOnline,
+  decisionMessage,
+  useDecisionFeedback,
+} from "./decisionFeedback"
 import { ProfileDrawerDecision } from "./ProfileDrawerDecision"
 
 type RowOf<K extends ApprovalRow["kind"]> = Extract<ApprovalRow, { kind: K }>
@@ -212,11 +216,14 @@ function WorkloadDrawer({
   const loading = preview.isPending || preview.isFetching
   const ready = !loading && !preview.isError && Boolean(impact)
   const decide = useMutation({
-    mutationFn: (v: { approve: boolean; note: string | null }) =>
-      CapacityService.decideWorkloadRequest({
+    networkMode: "always",
+    mutationFn: (v: { approve: boolean; note: string | null }) => {
+      assertOnline()
+      return CapacityService.decideWorkloadRequest({
         path: { org_id: orgId, request_id: request.id },
         body: v,
-      }),
+      })
+    },
     onSuccess: (_data, v) => {
       const verdict = v.approve ? "approved" : "rejected"
       const subject = t("reviews.feedback.workloadSubject", {
@@ -293,8 +300,10 @@ function CollabDrawer({
   const project = p.goal_title || p.new_goal?.title || undefined
   const percent = requestedPercent(p.ops)
   const decide = useMutation({
-    mutationFn: (v: { d: "approved" | "rejected"; reason: string | null }) =>
-      CollabService.decideCollabPatch({
+    networkMode: "always",
+    mutationFn: (v: { d: "approved" | "rejected"; reason: string | null }) => {
+      assertOnline()
+      return CollabService.decideCollabPatch({
         path: { org_id: orgId, patch_id: p.id },
         headers: {
           "Idempotency-Key": getOrCreateIdempotencyKey(decisionKeys, p.id, v.d),
@@ -304,7 +313,8 @@ function CollabDrawer({
           reason: v.reason,
           allow_elastic: Boolean(p.allow_elastic),
         },
-      }),
+      })
+    },
     onSuccess: (_data, v) => {
       decisionKeys.delete(`${p.id}:${v.d}`)
       const summary =

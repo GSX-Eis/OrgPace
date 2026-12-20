@@ -90,11 +90,18 @@ const statuses = (d) => JSON.stringify(d.data.map((r) => r.status));
 await settle(workload, { approve: true, note: null });
 equal(JSON.stringify(order), JSON.stringify(["cancel", "set", "toast", "close", "invalidate"]));
 equal(JSON.stringify(cancelled), JSON.stringify([{ queryKey: ["capacity", "o1", "requests"], exact: true }]));
-equal(toasts.at(-1)[1].startsWith("已批准：李工 · 申请负荷 85%"), true); equal(toasts.at(-1)[1].includes("审计日志"), true);
+equal(toasts.at(-1)[1], "已批准：李工 · 申请负荷 85% 批准后 24 小时内可在「企业管理 → 审计日志」一键撤回并恢复原版本。");
 equal(statuses(writes[0][1](wl)), JSON.stringify(["approved", "pending"]));
 await settle(workload, { approve: false, note: "容量不足" });
-equal(toasts.at(-1)[1].startsWith("已拒绝：李工 · 申请负荷 85%"), true); equal(toasts.at(-1)[1].includes("拒绝项已退回"), true); equal(toasts.at(-1)[1].includes("审计日志"), false);
+equal(toasts.at(-1)[1], "已拒绝：李工 · 申请负荷 85% 拒绝项已退回，请申请人修改后重提。");
 equal(statuses(writes[0][1](wl)), JSON.stringify(["returned", "pending"]));
+await i18n.changeLanguage("en");
+const workloadEn = { ...workload, source: { ...req, employee_name: "Li" } };
+await settle(workloadEn, { approve: true, note: null });
+equal(toasts.at(-1)[1], "Approved: Li · requested load 85% Within 24 hours of approval you can revoke it in Admin → Audit log and restore the previous version.");
+await settle(workloadEn, { approve: false, note: "No capacity" });
+equal(toasts.at(-1)[1], "Rejected: Li · requested load 85% Rejected items were sent back; the requester can revise and resubmit.");
+await i18n.changeLanguage("zh-CN");
 const pendingList = [{ id: "p1" }, { id: "p2" }];
 await settle(collab({ has_redacted_cross_department: false }), { d: "approved", reason: null });
 equal(JSON.stringify(cancelled), JSON.stringify([{ queryKey: ["collab", "o1", "pending-for-me", "workbench"], exact: true }]));
@@ -324,6 +331,86 @@ process.exit(0);`
 
 test("NERE-2803: row drawer keeps every write gate of the four row kinds", () => {
   const run = spawnSync("bun", ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
+})
+
+const offlineScript = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server";
+const [RQ, CL, AD, SN] = await Promise.all(["@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx", "sonner"].map((p) => import(p)));
+const i18n = (await import("./src/i18n/index.ts")).default, RI = await import("react-i18next");
+const { createLocaleQueryClient } = await import("./src/i18n/localeQuerySync.ts");
+let activeClient, capturedOpts, posts = 0, closed = 0; const toasts = [];
+mock.module("sonner", () => ({ ...SN, toast: { success: (_t, o) => toasts.push(["ok", o.description]), error: (_t, o) => toasts.push(["err", o.description]) } }));
+mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQueryClient: () => activeClient, useQuery: () => ({ isPending: false, isError: false, isFetching: false, refetch: () => {}, data: { id: "r9", revision: 7, items: [] } }), useMutation: (o) => ((capturedOpts = o), { isPending: false, error: null, mutate: () => {} }) }));
+mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to }, p.children) }));
+mock.module("@/client", () => ({
+  ...CL,
+  ReviewsService: { ...CL.ReviewsService, decide: async () => (posts++, { data: {} }) },
+  CapacityService: { ...CL.CapacityService, decideWorkloadRequest: async () => (posts++, { data: {} }) },
+  CollabService: { ...CL.CollabService, decideCollabPatch: async () => (posts++, { data: {} }) },
+}));
+mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: (body) => createElement(AD.DrawerBody, body) }));
+const { ApprovalRowDrawer } = await import("./src/components/Reviews/ApprovalRowDrawer.tsx");
+const { ProfileDrawerDecision } = await import("./src/components/Reviews/ProfileDrawerDecision.tsx");
+const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
+const cases = [
+  {
+    name: "profile",
+    vars: 7,
+    render: () => createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", employeeName: "周宁", revocable: "admin", onDecided: () => { closed++; } }),
+  },
+  {
+    name: "workload",
+    vars: { approve: true, note: null },
+    render: () => createElement(ApprovalRowDrawer, { orgId: "o1", revocable: "admin", onDecided: () => { closed++; }, onClose() {}, row: { ...base, kind: "workload", key: "workload:w1", id: "w1", risk: "elastic", source: { id: "w1", employee_id: "e1", employee_name: "李工", requested_percent: 85, reason: "UAT", start_week: "2027-02-01", end_week: "2027-02-08", status: "pending" } } }),
+  },
+  {
+    name: "collab",
+    vars: { d: "approved", reason: null },
+    render: () => createElement(ApprovalRowDrawer, { orgId: "o1", revocable: "admin", onDecided: () => { closed++; }, onClose() {}, row: { ...base, kind: "collab", key: "collab:p1", id: "p1", risk: "collab", source: { id: "p1", kind: "goal_adjust", status: "pending", base_revision: 1, created_at: base.createdAt, goal_title: "请求方项目", visibility_mode: "department_scoped", has_redacted_cross_department: false, allow_elastic: true, my_pending_roles: ["manager_of_person"], load_impact: [] } } }),
+  },
+];
+const settle = () => new Promise((r) => setTimeout(r, 20));
+try {
+  for (const c of cases) {
+    posts = 0; closed = 0; toasts.length = 0; capturedOpts = undefined;
+    const { queryClient } = createLocaleQueryClient(() => {});
+    activeClient = queryClient;
+    renderToStaticMarkup(c.render());
+    equal(typeof capturedOpts?.mutationFn, "function", c.name);
+    RQ.onlineManager.setOnline(false);
+    const observer = new RQ.MutationObserver(queryClient, capturedOpts);
+    const pending = observer.mutate(c.vars).catch(() => {});
+    await settle();
+    equal(observer.getCurrentResult().isPaused, false, c.name + ": paused while offline");
+    equal(observer.getCurrentResult().isError, true, c.name + ": must fail immediately while offline");
+    equal(posts, 0, c.name + ": posts while offline");
+    equal(closed, 0, c.name + ": closed while offline");
+    equal(toasts.length, 1, c.name + ": error toast count");
+    equal(toasts[0][0], "err", c.name + ": toast kind");
+    equal(toasts[0][1], i18n.t("common.errors.network"), c.name + ": toast copy");
+    // Reconnecting alone must never replay the rejected approval decision.
+    RQ.onlineManager.setOnline(true);
+    await pending;
+    await settle();
+    equal(posts, 0, c.name + ": posts after reconnect without click");
+    equal(closed, 0, c.name + ": closed after reconnect without click");
+    // A manual retry after reconnect sends exactly once and closes the drawer.
+    await observer.mutate(c.vars);
+    equal(posts, 1, c.name + ": posts after manual retry");
+    equal(closed, 1, c.name + ": closed after manual retry");
+    equal(toasts.at(-1)[0], "ok", c.name + ": success toast after manual retry");
+  }
+} finally {
+  RQ.onlineManager.setOnline(true);
+}
+process.exit(0);`
+
+test("NERE-2911: offline approval submits fail fast and never replay on reconnect", () => {
+  const run = spawnSync("bun", ["-e", offlineScript], {
     cwd: frontendDir,
     encoding: "utf8",
   })

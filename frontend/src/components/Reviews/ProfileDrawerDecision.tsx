@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { classifyReviewError, isBlankReason } from "./approvalGates"
 import {
+  assertOnline,
   type DecisionVerdict,
   decisionMessage,
   useDecisionFeedback,
@@ -66,8 +67,10 @@ export function ProfileDrawerDecision({
       ).data,
   })
   const mutation = useMutation({
-    mutationFn: (revision: number) =>
-      ReviewsService.decide({
+    networkMode: "always",
+    mutationFn: (revision: number) => {
+      assertOnline()
+      return ReviewsService.decide({
         path: { org_id: orgId, request_id: requestId },
         body: {
           revision,
@@ -77,7 +80,8 @@ export function ProfileDrawerDecision({
           })),
           comment: comment.trim() || null,
         },
-      }),
+      })
+    },
     // The decision is saved: the row leaves the lists and the drawer closes
     // at once, the server re-read follows without blocking either.
     onSuccess: () => {
