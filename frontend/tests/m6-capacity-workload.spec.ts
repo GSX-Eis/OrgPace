@@ -356,6 +356,8 @@ test("模块开关、负荷申请、审批和直接调整遵守角色范围", as
   ).toBeTruthy()
   await page.reload()
   await expect(row.getByText("70% / 100%", { exact: true })).toHaveCount(1)
+  // 每次翻页 1 周：连点两次使目标周移出 8 周窗口
+  await page.getByRole("button", { name: "下一期" }).click()
   await page.getByRole("button", { name: "下一期" }).click()
   await expect(row.getByText("未确认", { exact: true })).toHaveCount(8)
   // 目标周须在已加载窗口内才能核验，沿用前先回到本周

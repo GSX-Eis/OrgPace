@@ -2,6 +2,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { tabSearch } from "@/components/Admin/AdminTabs"
+import { toMondayIso } from "@/components/Capacity/dateUtils"
 import { MyWorkload } from "@/components/Capacity/MyWorkload"
 import {
   useCapacityDisabled,
@@ -21,9 +22,19 @@ const RETIRED_COLLAB_TABS = new Set([
   "borrows",
 ])
 
+/** Invalid dates are dropped silently; any valid date is snapped to its Monday. */
+const weekParam = (value: unknown) =>
+  typeof value === "string" ? (toMondayIso(value) ?? undefined) : undefined
+
 export const Route = createFileRoute("/_layout/capacity")({
   component: CapacityPage,
-  validateSearch: (search: Record<string, unknown>) => tabSearch(search),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: string; week?: string; overloadWeek?: string } => ({
+    ...tabSearch(search),
+    week: weekParam(search.week),
+    overloadWeek: weekParam(search.overloadWeek),
+  }),
   beforeLoad: ({ search }) => {
     const { tab } = search
     if (tab === "assignments")
@@ -78,7 +89,8 @@ function CapacityWorkspace({
   hasEmployee: boolean
 }) {
   const { t } = useTranslation()
-  const { tab } = Route.useSearch()
+  const { tab, week, overloadWeek } = Route.useSearch()
+  const navigate = Route.useNavigate()
   let title = t("capacity.titles.plan")
   let isTeamView = false
   let view: ReactNode = null
@@ -86,7 +98,15 @@ function CapacityWorkspace({
   if (effectiveTab === "team") {
     title = t("capacity.titles.team")
     isTeamView = true
-    view = <TeamWorkload orgId={orgId} />
+    view = (
+      <TeamWorkload
+        orgId={orgId}
+        view={{ week, overloadWeek }}
+        onViewChange={(next) =>
+          navigate({ search: (prev) => ({ ...prev, ...next }), replace: true })
+        }
+      />
+    )
   } else if (effectiveTab === "mine") {
     title = t("capacity.titles.mine")
     view = <MyWorkload orgId={orgId} />

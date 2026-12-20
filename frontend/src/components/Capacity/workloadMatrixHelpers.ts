@@ -1,6 +1,6 @@
 import type { CarryOverPlanItem, WeekLoad, WorkloadPublic } from "@/client"
 import { addWeeks, parseIsoDateUtc } from "./dateUtils"
-import { occupiedPercent } from "./shared"
+import { effectiveWeekCap, isWeekOverLimit, occupiedPercent } from "./shared"
 import {
   resolveWorkloadRingState,
   type WorkloadRingState,
@@ -32,10 +32,6 @@ export function resolveCappedRingState(
   return total > regularCap ? "elastic" : "regular"
 }
 
-/** Effective weekly ceiling: reduced availability (leave) can only lower the absolute 100%. */
-export const effectiveWeekCap = (capacityPercent?: number | null): number =>
-  Math.min(100, capacityPercent ?? 100)
-
 export type CanManage = boolean | ((row: WorkloadPublic) => boolean)
 
 export type CarryOverEligibility = {
@@ -54,23 +50,10 @@ export function formatDepartmentPath(
 }
 
 export function resolveWeekRingState(week: WeekLoad): WorkloadRingState {
+  if (isWeekOverLimit(week)) return "over_limit"
   if (week.load_state) return week.load_state
   const total = week.status === "confirmed" ? occupiedPercent(week) : null
-  if (
-    week.status === "confirmed" &&
-    total !== null &&
-    total > week.capacity_percent
-  ) {
-    return "over_limit"
-  }
   return resolveWorkloadRingState(total, week.status !== "confirmed")
-}
-
-export function isWeekOverLimit(week: WeekLoad): boolean {
-  if (week.load_state === "over_limit") return true
-  if (week.status !== "confirmed") return false
-  const total = occupiedPercent(week)
-  return total > 100 || total > week.capacity_percent
 }
 
 function focusWeeksOf(row: WorkloadPublic, focusWeek?: string): WeekLoad[] {
@@ -79,11 +62,25 @@ function focusWeeksOf(row: WorkloadPublic, focusWeek?: string): WeekLoad[] {
   return target ? [target] : []
 }
 
-export function isRowOverloaded(
-  row: WorkloadPublic,
-  focusWeek?: string,
-): boolean {
-  return focusWeeksOf(row, focusWeek).some(isWeekOverLimit)
+/** Over limit in `week`, or in any loaded week when `week` is omitted. */
+export function isRowOverloaded(row: WorkloadPublic, week?: string): boolean {
+  return focusWeeksOf(row, week).some(isWeekOverLimit)
+}
+
+/** Distinct overloaded employees per loaded week; the one source for column header counts. */
+export function countOverloadedByWeek(
+  rows: WorkloadPublic[],
+): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    for (const week of row.weeks) {
+      counts.set(
+        week.week_start,
+        (counts.get(week.week_start) ?? 0) + (isWeekOverLimit(week) ? 1 : 0),
+      )
+    }
+  }
+  return counts
 }
 
 export function resolveFocusWeek(
@@ -163,6 +160,8 @@ export function buildDepartmentGroups(
   rows: WorkloadPublic[],
   opts: {
     focusWeek?: string
+    /** Locks overload counting to one week; the whole loaded window when omitted. */
+    overloadWeek?: string | null
     planByEmployee: Map<string, CarryOverPlanItem>
     unassignedLabel: string
     canManage?: CanManage
@@ -193,7 +192,8 @@ export function buildDepartmentGroups(
       ) {
         carryOverCount += 1
       }
-      if (isRowOverloaded(row, opts.focusWeek)) overloadCount += 1
+      if (isRowOverloaded(row, opts.overloadWeek ?? undefined))
+        overloadCount += 1
       const focus = opts.focusWeek
         ? row.weeks.find((w) => w.week_start === opts.focusWeek)
         : row.weeks[0]
@@ -231,7 +231,7 @@ export function filterDepartmentGroups(
   groups: DepartmentGroup[],
   filter: TeamQuickFilter,
   opts: {
-    focusWeek?: string
+    overloadWeek?: string | null
     planByEmployee: Map<string, CarryOverPlanItem>
     canManage?: CanManage
   },
@@ -241,7 +241,9 @@ export function filterDepartmentGroups(
   for (const group of groups) {
     const rows =
       filter === "overload"
-        ? group.rows.filter((r) => isRowOverloaded(r, opts.focusWeek))
+        ? group.rows.filter((r) =>
+            isRowOverloaded(r, opts.overloadWeek ?? undefined),
+          )
         : group.rows.filter(
             (r) =>
               getCarryOverEligibility(r, {

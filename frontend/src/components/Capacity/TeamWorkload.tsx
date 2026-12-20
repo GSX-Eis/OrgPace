@@ -44,11 +44,13 @@ import {
 } from "@/components/ui/select"
 import { useOrg } from "@/hooks/useOrg"
 import { cn } from "@/lib/utils"
-import { addWeeks } from "./dateUtils"
+import { addWeeks, isWeekInWindow, toMondayIso } from "./dateUtils"
 import { ForecastPolicyPanel } from "./ForecastPolicyPanel"
 import { capacityKeys, invalidateWorkloadMutation } from "./queries"
 import {
+  effectiveWeekCap,
   hasForecast,
+  isWeekOverLimit,
   useCapacitySettings,
   weekLabel,
   workloadNotice,
@@ -65,15 +67,15 @@ import {
   WorkloadLegend,
   type WorkloadSelection,
 } from "./TeamWorkloadGantt"
+import { TeamWorkloadWeekPicker } from "./TeamWorkloadWeekPicker"
 import { Unavailability } from "./UnavailabilityPanel"
 import {
   buildDepartmentGroups,
   CARRY_OVER_MAX_ROWS,
-  effectiveWeekCap,
+  countOverloadedByWeek,
   filterDepartmentGroups,
   formatDepartmentPath,
   getCarryOverEligibility,
-  isWeekOverLimit,
   resolveFocusWeek,
   type TeamQuickFilter,
 } from "./workloadMatrixHelpers"
@@ -88,7 +90,19 @@ type WorkloadDialog =
     }
   | { mode: "forecast_edit"; row: WorkloadPublic; week: string }
 
-export function TeamWorkload({ orgId }: { orgId: string }) {
+/** Shareable view state: window start (Monday) and the week locked by the overload filter. */
+export type TeamWorkloadView = { week?: string; overloadWeek?: string }
+
+export function TeamWorkload({
+  orgId,
+  view: controlledView,
+  onViewChange,
+}: {
+  orgId: string
+  /** URL-backed view state; local state is used when omitted. */
+  view?: TeamWorkloadView
+  onViewChange?: (view: TeamWorkloadView) => void
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const { employeeId, managedDepartmentIds, roles } = useOrg()
@@ -97,7 +111,10 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   const defaultAllocationCapPercent =
     settings.data?.default_allocation_cap_percent ?? 70
   const [department, setDepartment] = useState("all")
-  const [quickFilter, setQuickFilter] = useState<TeamQuickFilter>("all")
+  const [localView, setLocalView] = useState<TeamWorkloadView>({})
+  const view = controlledView ?? localView
+  const setView = onViewChange ?? setLocalView
+  const [localFilter, setLocalFilter] = useState<TeamQuickFilter>("all")
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   )
@@ -112,7 +129,6 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
     useState<RedactedDepartmentSummary | null>(null)
   const [borrowDept, setBorrowDept] =
     useState<RedactedDepartmentSummary | null>(null)
-  const [offset, setOffset] = useState(0)
   const [dialog, setDialog] = useState<WorkloadDialog | null>(null)
   const [carryMessage, setCarryMessage] = useState<string | null>(null)
   const [policyDrawerOpen, setPolicyDrawerOpen] = useState(false)
@@ -136,7 +152,17 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   const currentRows = current.data?.data ?? []
   const currentWeek = currentRows[0]?.weeks[0]?.week_start
   const fromWeek =
-    currentWeek && offset ? addWeeks(currentWeek, offset) : undefined
+    view.week && view.week !== currentWeek ? view.week : undefined
+  const startWeek = fromWeek ?? currentWeek
+  // A locked week outside the visible window cannot be counted, so it is ignored.
+  const overloadWeek =
+    startWeek &&
+    view.overloadWeek &&
+    isWeekInWindow(startWeek, view.overloadWeek)
+      ? view.overloadWeek
+      : undefined
+  // Derive single-week filter from the effective locked week so URL updates never split from UI state.
+  const quickFilter: TeamQuickFilter = overloadWeek ? "overload" : localFilter
   const shifted = useQuery({
     queryKey: capacityKeys.workloadTeam(orgId, fromWeek),
     queryFn: () => list(fromWeek),
@@ -247,20 +273,25 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
     () =>
       buildDepartmentGroups(visibleRows, {
         focusWeek,
+        overloadWeek,
         planByEmployee,
         canManage: canEdit,
         unassignedLabel: t("capacity.gantt.unassignedDept"),
       }),
-    [visibleRows, focusWeek, planByEmployee, canEdit, t],
+    [visibleRows, focusWeek, overloadWeek, planByEmployee, canEdit, t],
   )
   const filteredGroups = useMemo(
     () =>
       filterDepartmentGroups(allGroups, quickFilter, {
-        focusWeek,
+        overloadWeek,
         planByEmployee,
         canManage: canEdit,
       }),
-    [allGroups, quickFilter, focusWeek, planByEmployee, canEdit],
+    [allGroups, quickFilter, overloadWeek, planByEmployee, canEdit],
+  )
+  const overloadByWeek = useMemo(
+    () => countOverloadedByWeek(visibleRows),
+    [visibleRows],
   )
   const overloadTotal = useMemo(
     () => allGroups.reduce((sum, g) => sum + g.overloadCount, 0),
@@ -331,10 +362,38 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
   if (current.isPending) return <ProfileLoading />
   if (current.isError) return <ProfileError retry={() => current.refetch()} />
 
-  const changeWindow = (weeks: number) => {
+  const goToWeek = (date: string) => {
+    const week = toMondayIso(date)
+    if (!week) return
     setDialog(null)
-    setOffset(weeks)
+    const nextOverloadWeek =
+      overloadWeek && isWeekInWindow(week, overloadWeek)
+        ? overloadWeek
+        : undefined
+    setView({
+      week: nextOverloadWeek || week !== currentWeek ? week : undefined,
+      overloadWeek: nextOverloadWeek,
+    })
   }
+  const clearOverload = () => {
+    setLocalFilter("all")
+    setView({ ...view, overloadWeek: undefined })
+  }
+  const selectQuickFilter = (key: TeamQuickFilter) => {
+    if (key === "overload" && overloadWeek) return clearOverload()
+    setLocalFilter(key)
+    if (key !== "all") setCollapsedGroups(new Set())
+    if (view.overloadWeek) setView({ ...view, overloadWeek: undefined })
+  }
+  const toggleOverloadWeek = (week: string) => {
+    if (week === overloadWeek) return clearOverload()
+    setLocalFilter("all")
+    setCollapsedGroups(new Set())
+    setView({ week: startWeek, overloadWeek: week })
+  }
+  const overloadFiltering = quickFilter === "overload"
+  const externalHidden =
+    overloadFiltering && department === "all" && redactedDepartments.length > 0
   const openDialog = (next: WorkloadDialog, opener?: HTMLElement) => {
     if (opener) dialogOpener.current = opener
     setDialog(next)
@@ -401,7 +460,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             </SelectContent>
           </Select>
         </div>
-        {currentWeek && (
+        {currentWeek && startWeek && (
           <fieldset
             className="flex min-w-0 flex-wrap items-center gap-1"
             aria-label={t("capacity.team.timeWindowAria")}
@@ -409,7 +468,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => changeWindow(offset - 4)}
+              onClick={() => goToWeek(addWeeks(startWeek, -1))}
               aria-label={t("capacity.team.prevPeriod")}
             >
               <ChevronLeft aria-hidden="true" />
@@ -417,18 +476,19 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
                 {t("capacity.team.prevPeriod")}
               </span>
             </Button>
+            <TeamWorkloadWeekPicker start={startWeek} onPick={goToWeek} />
             <Button
               size="sm"
               variant="ghost"
-              disabled={!offset}
-              onClick={() => changeWindow(0)}
+              disabled={!fromWeek}
+              onClick={() => goToWeek(currentWeek)}
             >
               {t("capacity.team.backToThisWeek")}
             </Button>
             <Button
               size="sm"
               variant="outline"
-              onClick={() => changeWindow(offset + 4)}
+              onClick={() => goToWeek(addWeeks(startWeek, 1))}
               aria-label={t("capacity.team.nextPeriod")}
             >
               <span className="hidden xl:inline">
@@ -436,14 +496,6 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
               </span>
               <ChevronRight aria-hidden="true" />
             </Button>
-            <span
-              className="sr-only ml-1 text-xs text-muted-foreground xl:not-sr-only"
-              aria-live="polite"
-            >
-              {t("capacity.team.fromWeek", {
-                week: weekLabel(fromWeek ?? currentWeek),
-              })}
-            </span>
           </fieldset>
         )}
         <HelpTip
@@ -533,7 +585,12 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
               ["all", t("capacity.team.filterAllGroups")],
               [
                 "overload",
-                t("capacity.team.filterOverload", { count: overloadTotal }),
+                overloadWeek
+                  ? t("capacity.team.filterOverloadWeek", {
+                      week: weekLabel(overloadWeek),
+                      count: overloadTotal,
+                    })
+                  : t("capacity.team.filterOverload", { count: overloadTotal }),
               ],
               [
                 "carryover",
@@ -549,10 +606,7 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
               size="sm"
               variant={quickFilter === key ? "default" : "outline"}
               aria-pressed={quickFilter === key}
-              onClick={() => {
-                setQuickFilter(key)
-                if (key !== "all") setCollapsedGroups(new Set())
-              }}
+              onClick={() => selectQuickFilter(key)}
             >
               {label}
             </Button>
@@ -613,15 +667,49 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
         </div>
       )}
       <div className={cn("min-w-0", selectedRow && "md:pr-[min(380px,38vw)]")}>
+        {externalHidden && (
+          <p
+            data-testid="external-departments-hidden"
+            role="status"
+            className="border-surface-border border-b px-3 py-1.5 text-xs text-muted-foreground"
+          >
+            {t("capacity.team.externalHidden")}
+          </p>
+        )}
         {chart.isPending ? (
           <ProfileLoading />
         ) : chart.isError ? (
           <ProfileError retry={() => chart.refetch()} />
+        ) : overloadFiltering && filteredGroups.length === 0 ? (
+          <div
+            data-testid="overload-empty-state"
+            className="m-3 flex flex-wrap items-center gap-3 rounded-xl border p-4 text-sm text-muted-foreground"
+          >
+            <p>
+              {t(
+                overloadWeek
+                  ? "capacity.team.overloadEmptyWeek"
+                  : "capacity.team.overloadEmptyWindow",
+                {
+                  week: overloadWeek ? weekLabel(overloadWeek) : "",
+                  scope:
+                    department === "all"
+                      ? t("capacity.team.allDepts")
+                      : (departments.get(department) ?? ""),
+                },
+              )}
+            </p>
+            <Button size="sm" variant="outline" onClick={clearOverload}>
+              {t("capacity.team.clearFilter")}
+            </Button>
+          </div>
         ) : (
           <TeamWorkloadGantt
             groups={filteredGroups}
             redactedDepartments={
-              department === "all" ? redactedDepartments : []
+              department === "all" && !overloadFiltering
+                ? redactedDepartments
+                : []
             }
             collapsedGroups={collapsedGroups}
             onToggleGroup={(key) =>
@@ -646,6 +734,9 @@ export function TeamWorkload({ orgId }: { orgId: string }) {
             }
             appliedCarryOver={appliedCarryOver}
             focusWeek={focusWeek}
+            overloadCounts={overloadByWeek}
+            overloadWeek={overloadWeek}
+            onToggleOverloadWeek={toggleOverloadWeek}
             current={currentWeek ?? ""}
             actions={actions}
             activeEmployee={selectedRow?.employee_id}

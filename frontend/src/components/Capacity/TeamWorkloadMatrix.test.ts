@@ -17,26 +17,30 @@ import i18n from "@/i18n"
 import zhCapacity from "@/i18n/locales/zh-CN/capacity.json"
 import zhCollab from "@/i18n/locales/zh-CN/collab.json"
 import { BorrowContextBanner } from "./BorrowContextBanner"
+import { addWeeks } from "./dateUtils"
 import { capacityKeys } from "./queries"
+import { effectiveWeekCap, isWeekOverLimit, weekBand } from "./shared"
 import { Adjustment } from "./TeamWorkloadAdjustment"
 import { TeamWorkloadCarryOverControls } from "./TeamWorkloadCarryOver"
 import { TeamWorkloadGantt } from "./TeamWorkloadGantt"
-import { Timeline } from "./WorkloadTimeline"
+import { Timeline, WeekHeader } from "./WorkloadTimeline"
 import {
   buildDepartmentGroups,
   carryOverPreviewSignature,
   computeAdjustmentOverLimit,
+  countOverloadedByWeek,
   deriveCarryOverPreviewState,
-  effectiveWeekCap,
   filterDepartmentGroups,
   getCarryOverEligibility,
   INVALIDATED_CARRY_OVER_SIGNATURE,
   resolveCappedRingState,
   resolveFocusWeek,
+  resolveWeekRingState,
 } from "./workloadMatrixHelpers"
 
 const W5 = "2027-01-04"
 const W6 = "2027-01-11"
+const W7 = "2027-01-18"
 
 function week(
   week_start: string,
@@ -154,12 +158,11 @@ test("#2 read-only quick filters never mutate groups and keep only matching rows
   })
   const before = JSON.stringify(groups)
   const overload = filterDepartmentGroups(groups, "overload", {
-    focusWeek: W6,
+    overloadWeek: W6,
     planByEmployee: plan,
     canManage: true,
   })
   const carry = filterDepartmentGroups(groups, "carryover", {
-    focusWeek: W6,
     planByEmployee: plan,
     canManage: true,
   })
@@ -441,7 +444,7 @@ test("the floating dock prevents a 201-row batch but allows 200", async () => {
   }
 })
 
-test("W7 overload is excluded from W6 aggregation and filtering", () => {
+test("NERE-2883 overload scope follows overloadWeek, not the carry-over focus week", () => {
   const w = row("a", { id: "d1", path: ["A"] }, [
     week(W6, 60),
     week("2027-01-18", 105),
@@ -451,10 +454,18 @@ test("W7 overload is excluded from W6 aggregation and filtering", () => {
     planByEmployee: new Map<string, CarryOverPlanItem>(),
     unassignedLabel: "-",
   }
-  const groups = buildDepartmentGroups([w], opts)
-  equal(groups[0].overloadCount, 0)
-  deepEqual(filterDepartmentGroups(groups, "overload", opts), [])
-  const moved = buildDepartmentGroups([w], { ...opts, focusWeek: "2027-01-18" })
+  // locked to W6: the W7 red cell is excluded
+  const locked = buildDepartmentGroups([w], { ...opts, overloadWeek: W6 })
+  equal(locked[0].overloadCount, 0)
+  deepEqual(
+    filterDepartmentGroups(locked, "overload", { ...opts, overloadWeek: W6 }),
+    [],
+  )
+  // window scope (no lock): the W7 red cell counts even though focusWeek is W6
+  const windowed = buildDepartmentGroups([w], opts)
+  equal(windowed[0].overloadCount, 1)
+  equal(filterDepartmentGroups(windowed, "overload", opts).length, 1)
+  const moved = buildDepartmentGroups([w], { ...opts, overloadWeek: W7 })
   equal(moved[0].overloadCount, 1)
   equal(
     resolveFocusWeek(
@@ -463,6 +474,148 @@ test("W7 overload is excluded from W6 aggregation and filtering", () => {
     ),
     W6,
   )
+})
+
+test("NERE-2883 C1-C6 one over-limit rule drives flag, ring state and band", () => {
+  const cells: [string, WeekLoad, boolean][] = [
+    ["C1 confirmed 110/100", week(W6, 60, { platform_percent: 50 }), true],
+    ["C2 confirmed 100/100", week(W6, 50, { platform_percent: 50 }), false],
+    [
+      "C3 leave 70/60 with regular load_state",
+      week(W6, 40, {
+        platform_percent: 30,
+        capacity_percent: 60,
+        load_state: "regular",
+      }),
+      true,
+    ],
+    [
+      "C4 leave 60/60",
+      week(W6, 30, { platform_percent: 30, capacity_percent: 60 }),
+      false,
+    ],
+    [
+      "C5 unconfirmed platform 70/60",
+      week(W6, null, { platform_percent: 70, capacity_percent: 60 }),
+      true,
+    ],
+    [
+      "C5 unconfirmed platform 110/100",
+      week(W6, null, { platform_percent: 110 }),
+      true,
+    ],
+    [
+      "C6 unconfirmed full-week leave",
+      week(W6, null, { platform_percent: 0, capacity_percent: 0 }),
+      false,
+    ],
+    [
+      "C6 unconfirmed regular hold",
+      week(W6, null, { platform_percent: 20, hold_percent: 20 }),
+      false,
+    ],
+  ]
+  for (const [name, cell, over] of cells) {
+    equal(isWeekOverLimit(cell), over, `${name} flag`)
+    equal(resolveWeekRingState(cell) === "over_limit", over, `${name} ring`)
+    equal(weekBand(cell) === "overloaded", over, `${name} band`)
+  }
+  equal(resolveWeekRingState(cells[1][1]), "elastic")
+  equal(weekBand(cells[1][1]), "full")
+  equal(weekBand(cells[6][1]), "unconfirmed")
+  equal(resolveWeekRingState(cells[7][1]), "unconfirmed")
+})
+
+test("NERE-2883 C7 column header, filter chip, group titles and filtered rows share one count", () => {
+  const A = { id: "a", path: ["R&D", "A"] }
+  const B = { id: "b", path: ["R&D", "B"] }
+  const W8 = "2027-01-25"
+  const rows = [
+    row("a1", A, [week(W6, 50), week(W7, 105), week(W8, 105)]),
+    row("a2", A, [week(W6, 50), week(W7, 50), week(W8, 50)]),
+    row("b1", B, [week(W6, 50), week(W7, 105), week(W8, 50)]),
+    row("b2", B, [
+      week(W6, 10),
+      week(W7, 40, { platform_percent: 30, capacity_percent: 60 }),
+      week(W8, 10),
+    ]),
+  ]
+  const opts = { planByEmployee: new Map<string, CarryOverPlanItem>() }
+  const byWeek = countOverloadedByWeek(rows)
+  deepEqual(
+    [...byWeek],
+    [
+      [W6, 0],
+      [W7, 3],
+      [W8, 1],
+    ],
+  )
+  const windowGroups = buildDepartmentGroups(rows, {
+    ...opts,
+    unassignedLabel: "-",
+  })
+  const sum = (gs: { overloadCount: number }[]) =>
+    gs.reduce((n, g) => n + g.overloadCount, 0)
+  equal(sum(windowGroups), 3) // a1 once, b1, b2
+  equal(
+    filterDepartmentGroups(windowGroups, "overload", opts).flatMap(
+      (g) => g.rows,
+    ).length,
+    3,
+  )
+  for (const lock of [W7, W8]) {
+    const groups = buildDepartmentGroups(rows, {
+      ...opts,
+      overloadWeek: lock,
+      unassignedLabel: "-",
+    })
+    const shown = filterDepartmentGroups(groups, "overload", {
+      ...opts,
+      overloadWeek: lock,
+    }).flatMap((g) => g.rows)
+    equal(sum(groups), byWeek.get(lock))
+    equal(shown.length, byWeek.get(lock))
+  }
+})
+
+test("NERE-2883 C11 header renders at most 8 count buttons and 500 rows aggregate in under 1s", () => {
+  const weeks = Array.from({ length: 8 }, (_, i) => addWeeks(W6, i))
+  const rows = Array.from({ length: 500 }, (_, i) =>
+    row(
+      `e${i}`,
+      { id: `d${i % 18}`, path: [`D${i % 18}`] },
+      weeks.map((w, j) => week(w, (i + j) % 5 === 0 ? 105 : 50)),
+    ),
+  )
+  const started = performance.now()
+  const counts = countOverloadedByWeek(rows)
+  const groups = buildDepartmentGroups(rows, {
+    planByEmployee: new Map(),
+    unassignedLabel: "-",
+  })
+  filterDepartmentGroups(groups, "overload", { planByEmployee: new Map() })
+  equal(performance.now() - started < 1000, true)
+  const html = renderToStaticMarkup(
+    createElement(WeekHeader, {
+      weeks: rows[0].weeks,
+      current: W6,
+      overloadCounts: counts,
+      overloadWeek: weeks[2],
+      onToggleOverloadWeek: () => {},
+    }),
+  )
+  equal(html.match(/<button/g)?.length, 8)
+  equal(html.match(/aria-pressed="true"/g)?.length, 1)
+  // a zero column stays silent unless it is the locked week
+  const quiet = renderToStaticMarkup(
+    createElement(WeekHeader, {
+      weeks: rows[0].weeks.slice(0, 2),
+      current: W6,
+      overloadCounts: new Map(),
+      onToggleOverloadWeek: () => {},
+    }),
+  )
+  equal(quiet.includes("<button"), false)
 })
 
 test("an unconfirmed week still shows its 20% hold ring", () => {
@@ -678,6 +831,58 @@ equal(gantt.focusWeek, W6)
 BorrowContextBanner({ orgId: "org", departmentId: "x", weekStart: gantt.focusWeek, onClear() {} })
 deepEqual([(await bannerQuery.queryFn()).redacted_department_summaries[0], sent, gantt.redactedDepartments[0]], [summary(40, 2), W6, summary(40, 2)])
 `
+const PROBE_D = `${MOCKS}
+const W5 = "2027-01-04", W6 = "2027-01-11"
+const wk = (week_start, platform_percent) => ({ week_start, capacity_percent: 100, other_percent: null, platform_percent, hold_percent: 0, holds: [], status: "unconfirmed" })
+const summary = { department_id: "x", load_min_percent: 40, load_max_percent: 65, available_borrow_count: 2 }
+let platform = 0
+const response = () => ({ data: [{ employee_id: "a", employee_name: "A", department_id: "d", department_name: "D", department_path: ["D"], weeks: [wk(W5, 0), wk(W6, platform)] }], redacted_department_summaries: [summary] })
+mock.module("react", () => ({ ...R, useCallback: (fn) => fn, useMemo: (fn) => fn(), useRef: (current) => ({ current }),
+  useState: (v) => [typeof v === "function" ? v() : v, () => {}] }))
+mock.module("@tanstack/react-query", () => ({ ...Q, useQueryClient: () => ({}), useIsMutating: () => 0, useMutation: () => ({}),
+  useQuery: (o) => o.queryKey[2] === "team" ? { data: response() } : {} }))
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ employeeId: "m", managedDepartmentIds: ["d"], roles: [] }) }))
+const { TeamWorkload } = await import("./src/components/Capacity/TeamWorkload")
+const view = (week, extra = {}) => TeamWorkload({ orgId: "org", view: { week, overloadWeek: "2027-01-11" }, ...extra })
+const ids = (tree, id) => find(tree, (n) => n.props["data-testid"] === id).length
+const gantts = (tree) => find(tree, (n) => n.type.name === "TeamWorkloadGantt")
+// C9: nobody over the limit -> explicit empty state, no generic empty copy, no locked rows
+let tree = view(undefined)
+deepEqual([ids(tree, "overload-empty-state"), gantts(tree).length, ids(tree, "external-departments-hidden")], [1, 0, 1])
+// C8: someone over the limit -> table without external locked rows, plus the quiet notice and the header counts
+platform = 110
+tree = view(undefined)
+const gantt = gantts(tree)[0].props
+deepEqual([gantt.groups.length, gantt.redactedDepartments, ids(tree, "external-departments-hidden"), gantt.overloadCounts.get(W6)], [1, [], 1, 1])
+// C10: an overloadWeek outside the window is ignored instead of locking an invisible column
+tree = TeamWorkload({ orgId: "org", view: { overloadWeek: "2027-06-07" } })
+equal(gantts(tree)[0].props.overloadWeek, undefined)
+// Gate 1: locking a column pins the window start week; an expired lock keeps "all groups" active
+let nextView
+const open = TeamWorkload({
+  orgId: "org",
+  view: {},
+  onViewChange: (next) => { nextView = next },
+})
+gantts(open)[0].props.onToggleOverloadWeek(W6)
+deepEqual(nextView, { week: W5, overloadWeek: W6 })
+const expired = TeamWorkload({
+  orgId: "org",
+  view: { week: W5, overloadWeek: "2027-06-07" },
+})
+const pressed = find(expired, (n) => n.props["aria-pressed"] === true)
+equal(pressed.some((n) => n.props.children === "capacity.team.filterAllGroups"), true)
+// Gate 1 round 2: paging back to currentWeek keeps the absolute start week while a lock survives
+let pagedView
+const pagePrev = (v) => {
+  const tree = TeamWorkload({ orgId: "org", view: v, onViewChange: (next) => { pagedView = next } })
+  find(tree, (n) => n.props["aria-label"] === "capacity.team.prevPeriod")[0].props.onClick()
+}
+pagePrev({ week: W6, overloadWeek: W6 })
+deepEqual(pagedView, { week: W5, overloadWeek: W6 })
+pagePrev({ week: W6 })
+deepEqual(pagedView, { week: undefined, overloadWeek: undefined })
+`
 const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
 for (const [name, script] of [
   ["waits for both carry-over queries", PROBE_A],
@@ -688,6 +893,10 @@ for (const [name, script] of [
   [
     "NERE-2751 CB6 locked rows and the borrow banner request the same focus week",
     PROBE_C,
+  ],
+  [
+    "NERE-2883 C8/C9/C10 overload filter hides external rows, explains empty results, ignores stale lock",
+    PROBE_D,
   ],
 ] as const) {
   test(name, () => {

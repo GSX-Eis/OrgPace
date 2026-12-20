@@ -13,14 +13,12 @@ import {
   type ScheduleStageOut,
   type SessionMessage,
 } from "@/client"
+import { effectiveWeekCap } from "@/components/Capacity/shared"
 import {
   WorkloadRingBadge,
   type WorkloadRingState,
 } from "@/components/Capacity/WorkloadRingBadge"
-import {
-  effectiveWeekCap,
-  resolveCappedRingState,
-} from "@/components/Capacity/workloadMatrixHelpers"
+import { resolveCappedRingState } from "@/components/Capacity/workloadMatrixHelpers"
 import { CollabApprovalPanel } from "@/components/Collab/CollabApprovalPanel"
 import {
   collabErrorMessage,

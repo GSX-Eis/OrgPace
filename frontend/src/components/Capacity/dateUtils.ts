@@ -40,6 +40,23 @@ export function addWeeks(start: string, weeks: number): string {
   return addDaysIso(start, weeks * 7) ?? start
 }
 
+/** Normalize any valid calendar date to the Monday of its week; null when the date is invalid. */
+export function toMondayIso(value: string): string | null {
+  const parsed = parseIsoDateUtc(value)
+  return parsed
+    ? new Date(mondayUtcMs(parsed)).toISOString().slice(0, 10)
+    : null
+}
+
+/** True when `week` falls inside the `weeks`-long window beginning at `start`. */
+export function isWeekInWindow(
+  start: string,
+  week: string,
+  weeks = 8,
+): boolean {
+  return week >= start && week < addWeeks(start, weeks)
+}
+
 export function weekRange(start: string): DateRange {
   return {
     start_date: start,
