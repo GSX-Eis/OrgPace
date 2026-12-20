@@ -366,12 +366,13 @@ export function TeamWorkload({
     const week = toMondayIso(date)
     if (!week) return
     setDialog(null)
+    const nextOverloadWeek =
+      overloadWeek && isWeekInWindow(week, overloadWeek)
+        ? overloadWeek
+        : undefined
     setView({
-      week: week === currentWeek ? undefined : week,
-      overloadWeek:
-        view.overloadWeek && isWeekInWindow(week, view.overloadWeek)
-          ? view.overloadWeek
-          : undefined,
+      week: nextOverloadWeek || week !== currentWeek ? week : undefined,
+      overloadWeek: nextOverloadWeek,
     })
   }
   const clearOverload = () => {

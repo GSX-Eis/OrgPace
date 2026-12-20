@@ -872,6 +872,16 @@ const expired = TeamWorkload({
 })
 const pressed = find(expired, (n) => n.props["aria-pressed"] === true)
 equal(pressed.some((n) => n.props.children === "capacity.team.filterAllGroups"), true)
+// Gate 1 round 2: paging back to currentWeek keeps the absolute start week while a lock survives
+let pagedView
+const pagePrev = (v) => {
+  const tree = TeamWorkload({ orgId: "org", view: v, onViewChange: (next) => { pagedView = next } })
+  find(tree, (n) => n.props["aria-label"] === "capacity.team.prevPeriod")[0].props.onClick()
+}
+pagePrev({ week: W6, overloadWeek: W6 })
+deepEqual(pagedView, { week: W5, overloadWeek: W6 })
+pagePrev({ week: W6 })
+deepEqual(pagedView, { week: undefined, overloadWeek: undefined })
 `
 const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
 for (const [name, script] of [
