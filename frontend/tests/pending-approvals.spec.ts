@@ -299,7 +299,9 @@ test("审批抽屉提交：成功即移除并提示，失败保留现场且不�
     "请补充独立完成的依据",
   )
   await expect(queueRow(page, "profile", second.id)).toHaveCount(1)
-  await expect(badge(1)).toBeVisible()
+  await expect(page.getByTestId("summary-card-all")).toContainText(
+    "全部待审批1 项可决策1",
+  )
 
   // 同一决定重试成功后才移除，并提示已退回修改。
   await drawer.getByTestId("profile-decision-submit").click()
