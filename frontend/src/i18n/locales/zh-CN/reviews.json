@@ -195,7 +195,7 @@
     "mixed": "已提交审批：{{subject}}",
     "itemApproved": "{{name}} → {{level}}",
     "itemRejected": "{{name}}（拒绝）",
-    "workloadSubject": "{{name}} · 申请负荷 {{percent}}%",
+    "workloadSubject": "{{name}} · 申请负荷 {{percent}}",
     "returnedNote": "拒绝项已退回，请申请人修改后重提。"
   }
 }

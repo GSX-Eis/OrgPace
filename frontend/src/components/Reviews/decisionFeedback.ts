@@ -1,4 +1,9 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query"
+import {
+  onlineManager,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query"
+import { AxiosError } from "axios"
 import type { TFunction } from "i18next"
 import type { PatchOut, PendingReviews, WorkloadRequestList } from "@/client"
 import { capacityKeys } from "@/components/Capacity/queries"
@@ -75,6 +80,12 @@ export function decisionMessage(
   ]
     .filter(Boolean)
     .join(" ")
+}
+
+/** Fail fast while offline so approval mutations never pause and auto-send on reconnect. */
+export function assertOnline() {
+  if (!onlineManager.isOnline())
+    throw new AxiosError("Network Error", AxiosError.ERR_NETWORK)
 }
 
 /** Success and failure feedback shared by every drawer decision. */
