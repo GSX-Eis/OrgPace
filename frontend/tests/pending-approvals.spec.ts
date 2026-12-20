@@ -341,18 +341,21 @@ test("审批详情页直达：已处理、无权、超时都有明确提示、�
   await expect(page).toHaveURL("/reviews")
 
   await page.unroute(url)
-  // 请求迟迟没有响应：超时后出现提示，重试可恢复，不会一直停在骨架屏。
-  await page.route(url, () => {})
+  // 同一个拦截器挂起首个请求：超时后点重试必须真正发出第二个请求。
+  let stalledReads = 0
+  await page.route(url, (route) => {
+    stalledReads += 1
+    if (stalledReads === 1) return
+    return route.fulfill({ status: 500, json: { detail: "合成故障" } })
+  })
   await page.clock.install()
   await page.goto(`/reviews/${id}`)
   await expect(page.getByRole("status", { name: "正在加载" })).toBeVisible()
   await page.clock.fastForward(16_000)
   await expect(alert).toContainText("加载超时")
-  await page.unroute(url)
-  await page.route(url, (route) =>
-    route.fulfill({ status: 500, json: { detail: "合成故障" } }),
-  )
+  expect(stalledReads).toBe(1)
   await retry.click()
+  await expect.poll(() => stalledReads).toBe(2)
   await expect(alert).toContainText("审批详情加载失败")
   await expect(back).toBeVisible()
 })

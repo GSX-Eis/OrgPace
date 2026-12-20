@@ -287,6 +287,7 @@ function CollabDrawer({
   const p: PatchOut = row.source
   const impacts = p.load_impact ?? []
   const project = p.goal_title || p.new_goal?.title || undefined
+  const percent = requestedPercent(p.ops)
   const decide = useMutation({
     mutationFn: (v: { d: "approved" | "rejected"; reason: string | null }) =>
       CollabService.decideCollabPatch({
@@ -302,15 +303,17 @@ function CollabDrawer({
       }),
     onSuccess: (_data, v) => {
       decisionKeys.delete(`${p.id}:${v.d}`)
+      const subject = [
+        !p.has_redacted_cross_department && p.proposed_by_name?.trim(),
+        project ?? t("reviews.gate.impactHeading"),
+        percent !== undefined && formatCapacityPercent(percent),
+      ]
+        .filter(Boolean)
+        .join(" · ")
       return feedback.decided(
         { kind: "collab", id: p.id },
         v.d,
-        decisionMessage(
-          t,
-          v.d,
-          project ?? t("reviews.gate.impactHeading"),
-          "none",
-        ),
+        decisionMessage(t, v.d, subject, "none"),
         onDecided,
       )
     },

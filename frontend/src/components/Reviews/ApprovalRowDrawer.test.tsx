@@ -102,6 +102,10 @@ equal(JSON.stringify(writes[0][1](pendingList)), JSON.stringify([{ id: "p2" }]))
 equal(toasts.at(-1)[1].startsWith("已批准：请求方项目"), true); equal(toasts.at(-1)[1].includes("全员签核生效后不可一键撤回"), true);
 await settle(collab({ has_redacted_cross_department: false }), { d: "rejected", reason: "冲突" });
 equal(toasts.at(-1)[1].startsWith("已拒绝：请求方项目"), true); equal(toasts.at(-1)[1].includes("不可一键撤回"), false);
+const obs = []; for (const d of ["approved", "rejected"]) { await settle(collab({ has_redacted_cross_department: false, proposed_by_name: "合成提案人", ops: [{ op: "upsert_commitment", commitment: { allocation_percent: 25 } }] }), { d, reason: d === "rejected" ? "排期冲突" : null }); obs.push([toasts.at(-1)[1].includes("合成提案人"), toasts.at(-1)[1].includes("25%")]); }
+equal(JSON.stringify(obs), "[[true,true],[true,true]]");
+await settle(collab({ has_redacted_cross_department: true, proposed_by_name: "SecretProposer", ops: [{ op: "upsert_commitment", commitment: { allocation_percent: 25 } }] }), { d: "approved", reason: null });
+equal(toasts.at(-1)[1].includes("SecretProposer"), false); equal(toasts.at(-1)[1].includes("25%"), true);
 for (const r of [workload, collab({ has_redacted_cross_department: false })]) {
   html(r); cancelled.length = 0; writes.length = 0; order.length = 0; toasts.length = 0;
   mutations[0].opts.onError(new Error("boom"));

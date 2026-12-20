@@ -512,58 +512,45 @@ test("NERE-2879: settleDecision drops the row and both counts, even over a slow 
 // NERE-2879 SF-4/SF-5: a direct or reloaded detail page is never blank or an endless skeleton.
 test("NERE-2879: /reviews/$requestId tells loading, failure and no-org apart, with retry and a way back", () => {
   const frontendDir = path.resolve(import.meta.dirname, "../..")
-  const script = `
-    import { mock } from "bun:test"
-    import { equal } from "node:assert/strict"
-    import { createElement } from "react"
-    import { renderToStaticMarkup } from "react-dom/server"
-    import { AxiosError } from "axios"
-
-    const real = await import("@tanstack/react-router")
-    mock.module("@tanstack/react-router", () => ({
-      ...real,
-      createFileRoute: () => (opts) => ({ options: opts, useParams: () => ({ requestId: "r1" }) }),
-      Link: ({ to, children }) => createElement("a", { href: to }, children),
-    }))
-    let orgState = { org: undefined, isPending: true, isError: false, refetch: async () => {}, roles: [] }
-    mock.module("@/hooks/useOrg", () => ({ useOrg: () => orgState }))
-    mock.module("@/hooks/useReviews", () => ({ useReviews: () => ({ data: undefined }) }))
-    let query = { isPending: true }
-    mock.module("@tanstack/react-query", () => ({
-      useQuery: () => query,
-      useMutation: () => ({ isSuccess: false }),
-      useQueryClient: () => ({}),
-    }))
-    const i18n = (await import("./src/i18n/index.ts")).default
-    await i18n.changeLanguage("zh-CN")
-    const { Route } = await import("./src/routes/_layout/reviews.$requestId.tsx")
-    const page = () => renderToStaticMarkup(createElement(Route.options.component))
-    const back = (h) => /<a href="\\/reviews"[^>]*>返回待审批<\\/a>/.test(h)
-    const failed = (status, headers = {}) => ({ isPending: false, isError: true, error: new AxiosError("x", "ERR", {}, {}, { status, headers, data: {}, statusText: "", config: {} }) })
-
-    // Organization context: loading, failed and none are three different, visible states.
-    let h = page()
-    equal(h.length > 0 && h.includes('role="status"'), true)
-    orgState = { ...orgState, isPending: false, isError: true }
-    h = page(); equal(h.includes('role="alert"') && h.includes("重试"), true)
-    orgState = { ...orgState, isError: false }
-    h = page(); equal(h.includes("<h1"), true)
-
-    // Request: skeleton only while loading; every failure keeps retry and the way back.
-    orgState = { org: { id: "o1" }, isPending: false, isError: false, refetch: async () => {}, roles: [] }
-    h = page(); equal(h.includes('role="status"'), true); equal(h.includes('role="alert"'), false)
-    for (const [status, copy] of [[403, "你没有审批该申请的权限"], [404, "该申请不存在或已撤回"], [500, "审批详情加载失败"]]) {
-      query = failed(status); h = page()
-      equal(h.includes(copy), true, String(status)); equal(h.includes("重试"), true, String(status)); equal(back(h), true, String(status))
-      equal(h.includes("self-approval-forbidden"), false)
-    }
-    query = failed(403); h = page(); equal(h.includes("可能已被处理"), true)
-    query = failed(500); h = page(); equal(h.includes("可能已被处理"), false)
-    // The own request keeps its red frame, the marker text and the way back; nothing to retry.
-    query = failed(403, { "x-error-code": "self_approval_forbidden" }); h = page()
-    equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true)
-    equal(back(h), true); equal(h.includes("重试"), false); equal(h.includes("border-destructive/50"), true)
-  `
+  const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"; import { AxiosError } from "axios";
+const real = await import("@tanstack/react-router"), React = await import("react"), { QueryClient, QueryObserver } = await import("@tanstack/query-core");
+mock.module("@tanstack/react-router", () => ({ ...real, createFileRoute: () => (opts) => ({ options: opts, useParams: () => ({ requestId: "r1" }) }), Link: ({ to, children }) => createElement("a", { href: to }, children) }));
+let orgState = { org: undefined, isPending: true, isError: false, refetch: async () => {}, roles: [] }, query = { isPending: true }, cache = {}, retryClick, forceStalled = false;
+mock.module("@/hooks/useOrg", () => ({ useOrg: () => orgState }));
+mock.module("@/hooks/useReviews", () => ({ useReviews: () => ({ data: undefined }) }));
+mock.module("react", () => ({ ...React, useState: (v) => [typeof v === "boolean" && forceStalled ? true : v, () => {}] }));
+mock.module("@/components/ui/button", () => ({ Button: ({ onClick, children }) => { if (onClick) retryClick = onClick; return children } }));
+mock.module("@tanstack/react-query", () => ({ useQuery: () => query, useMutation: () => ({ isSuccess: false }), useQueryClient: () => cache }));
+const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
+const { Route } = await import("./src/routes/_layout/reviews.$requestId.tsx");
+const page = () => renderToStaticMarkup(createElement(Route.options.component));
+const back = (h) => /<a href="\\/reviews"[^>]*>返回待审批<\\/a>/.test(h);
+const failed = (status, headers = {}) => ({ isPending: false, isError: true, error: new AxiosError("x", "ERR", {}, {}, { status, headers, data: {}, statusText: "", config: {} }) });
+let h = page(); equal(h.length > 0 && h.includes('role="status"'), true);
+orgState = { ...orgState, org: undefined, isPending: false, isError: true };
+h = page(); equal(h.includes('role="alert"') && h.includes("重试") && back(h), true);
+orgState = { ...orgState, isError: false }; h = page(); equal(h.includes("<h1"), true);
+orgState = { org: { id: "o1" }, isPending: false, isError: false, refetch: async () => {}, roles: [] };
+h = page(); equal(h.includes('role="status"'), true); equal(h.includes('role="alert"'), false);
+for (const [status, copy] of [[403, "你没有审批该申请的权限"], [404, "该申请不存在或已撤回"], [500, "审批详情加载失败"]]) {
+  query = failed(status); h = page();
+  equal(h.includes(copy), true, String(status)); equal(h.includes("重试"), true, String(status)); equal(back(h), true, String(status));
+  equal(h.includes("self-approval-forbidden"), false);
+}
+query = failed(403); equal(page().includes("可能已被处理"), true);
+query = failed(500); equal(page().includes("可能已被处理"), false);
+query = failed(403, { "x-error-code": "self_approval_forbidden" }); h = page();
+equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true);
+equal(back(h), true); equal(h.includes("重试"), false); equal(h.includes("border-destructive/50"), true);
+forceStalled = true;
+let attempts = 0; cache = new QueryClient();
+const obs = new QueryObserver(cache, { queryKey: ["review", "o1", "r1"], retry: false, queryFn: () => ++attempts === 1 ? new Promise(() => {}) : Promise.resolve("fresh") });
+const unsub = obs.subscribe(() => {});
+try { query = obs.getCurrentResult(); equal(page().includes("加载超时"), true); await retryClick(); equal(attempts, 2); } finally { unsub(); cache.clear(); }
+let orgAttempts = 0; cache = new QueryClient();
+const orgObs = new QueryObserver(cache, { queryKey: ["memberships", "u1"], retry: false, queryFn: () => ++orgAttempts === 1 ? new Promise(() => {}) : Promise.resolve([]) });
+const unsubOrg = orgObs.subscribe(() => {});
+try { const r = orgObs.getCurrentResult(); orgState = { org: undefined, isPending: r.isPending, isError: r.isError, refetch: r.refetch, roles: [] }; equal(page().includes("加载超时"), true); await retryClick(); equal(orgAttempts, 2); } finally { unsubOrg(); cache.clear(); }`
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
     encoding: "utf8",

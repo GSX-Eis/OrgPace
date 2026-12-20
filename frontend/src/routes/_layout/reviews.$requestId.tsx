@@ -107,7 +107,8 @@ function ReviewNotice({
 
 function ReviewPage() {
   const { t } = useTranslation()
-  const { org, isPending, refetch } = useOrg()
+  const cache = useQueryClient()
+  const { org, isPending, isError, refetch } = useOrg()
   const { requestId } = Route.useParams()
   const { stalled, restart } = useStalled(!org && isPending)
   if (org)
@@ -118,18 +119,24 @@ function ReviewPage() {
         requestId={requestId}
       />
     )
-  // Loading, failed (with retry) and no organization are told apart by OrgState.
-  if (!stalled) return <OrgState />
-  return (
-    <ReviewNotice
-      onRetry={() => {
-        restart()
-        void refetch()
-      }}
-    >
-      <p>{t("reviews.detail.fallback.timeout")}</p>
-    </ReviewNotice>
-  )
+  const retryOrg = async () => {
+    restart()
+    if (stalled) await cache.cancelQueries({ queryKey: ["memberships"] })
+    await refetch()
+  }
+  if (stalled || isError)
+    return (
+      <ReviewNotice onRetry={retryOrg}>
+        <p>
+          {t(
+            stalled
+              ? "reviews.detail.fallback.timeout"
+              : "common.nav.orgState.loadFailed",
+          )}
+        </p>
+      </ReviewNotice>
+    )
+  return <OrgState />
 }
 
 const decisionStyles: Record<DecisionInput["decision"], string> = {
@@ -163,8 +170,9 @@ function ReviewForm({
   const [revision, setRevision] = useState(0)
   const [stale, setStale] = useState(false)
   const [evidenceId, setEvidenceId] = useState<string | null>(null)
+  const queryKey = ["review", orgId, requestId]
   const query = useQuery({
-    queryKey: ["review", orgId, requestId],
+    queryKey,
     // Review access can expire; discard restricted content when its view closes.
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -215,9 +223,10 @@ function ReviewForm({
         </Link>
       </div>
     )
-  const retry = () => {
+  const retry = async () => {
     restart()
-    void query.refetch()
+    if (stalled) await cache.cancelQueries({ queryKey, exact: true })
+    await query.refetch()
   }
   if (query.isPending)
     return stalled ? (
