@@ -515,12 +515,12 @@ test("NERE-2879: /reviews/$requestId tells loading, failure and no-org apart, wi
   const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"; import { AxiosError } from "axios";
 const real = await import("@tanstack/react-router"), React = await import("react"), { QueryClient, QueryObserver } = await import("@tanstack/query-core");
 mock.module("@tanstack/react-router", () => ({ ...real, createFileRoute: () => (opts) => ({ options: opts, useParams: () => ({ requestId: "r1" }) }), Link: ({ to, children }) => createElement("a", { href: to }, children) }));
-let orgState = { org: undefined, isPending: true, isError: false, refetch: async () => {}, roles: [] }, query = { isPending: true }, cache = {}, retryClick, forceStalled = false;
+let orgState = { org: undefined, isPending: true, isError: false, refetch: async () => {}, roles: [] }, query = { isPending: true }, detailOptions, cache = {}, retryClick, forceStalled = false;
 mock.module("@/hooks/useOrg", () => ({ useOrg: () => orgState }));
 mock.module("@/hooks/useReviews", () => ({ useReviews: () => ({ data: undefined }) }));
 mock.module("react", () => ({ ...React, useState: (v) => [typeof v === "boolean" && forceStalled ? true : v, () => {}] }));
 mock.module("@/components/ui/button", () => ({ Button: ({ onClick, children }) => { if (onClick) retryClick = onClick; return children } }));
-mock.module("@tanstack/react-query", () => ({ useQuery: () => query, useMutation: () => ({ isSuccess: false }), useQueryClient: () => cache }));
+mock.module("@tanstack/react-query", () => ({ useQuery: (options) => (detailOptions = options, query), useMutation: () => ({ isSuccess: false }), useQueryClient: () => cache }));
 const i18n = (await import("./src/i18n/index.ts")).default; await i18n.changeLanguage("zh-CN");
 const { Route } = await import("./src/routes/_layout/reviews.$requestId.tsx");
 const page = () => renderToStaticMarkup(createElement(Route.options.component));
@@ -547,13 +547,34 @@ let attempts = 0; cache = new QueryClient();
 const obs = new QueryObserver(cache, { queryKey: ["review", "o1", "r1"], retry: false, queryFn: () => ++attempts === 1 ? new Promise(() => {}) : Promise.resolve("fresh") });
 const unsub = obs.subscribe(() => {});
 try { query = obs.getCurrentResult(); equal(page().includes("加载超时"), true); await retryClick(); equal(attempts, 2); } finally { unsub(); cache.clear(); }
-let orgAttempts = 0; cache = new QueryClient();
-const orgObs = new QueryObserver(cache, { queryKey: ["memberships", "u1"], retry: false, queryFn: () => ++orgAttempts === 1 ? new Promise(() => {}) : Promise.resolve([]) });
-const unsubOrg = orgObs.subscribe(() => {});
-try { const r = orgObs.getCurrentResult(); orgState = { org: undefined, isPending: r.isPending, isError: r.isError, refetch: r.refetch, roles: [] }; equal(page().includes("加载超时"), true); await retryClick(); equal(orgAttempts, 2); } finally { unsubOrg(); cache.clear(); }`
+const sdk = await import("@/client");
+let reads = 0, aborted = false;
+mock.module("@/client", () => ({ ...sdk, ReviewsService: { getReview: ({ signal }) => ++reads === 1 ? new Promise((_, reject) => signal?.addEventListener("abort", () => { aborted = true; reject(new Error("cancelled")); })) : Promise.resolve({ data: { id: "r1" } }) } }));
+orgState = { org: { id: "o1" }, isPending: false, isError: false, roles: [] };
+query = { isPending: true }; page();
+cache = new QueryClient();
+const transport = new QueryObserver(cache, detailOptions);
+const dispose = transport.subscribe(() => {});
+try { query = transport.getCurrentResult(); equal(page().includes("加载超时"), true); await retryClick(); equal(reads, 2); equal(aborted, true); equal(transport.getCurrentResult().data?.id, "r1"); } finally { dispose(); cache.clear(); }`
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
     encoding: "utf8",
   })
   equal(result.status, 0, result.stderr || result.stdout)
+  // Real useOrg memberships query must abort the stalled HTTP request on retry.
+  const orgScript = `import { mock } from "bun:test"; import { equal } from "node:assert/strict";
+const React = await import("react"), { QueryClient, QueryObserver } = await import("@tanstack/query-core"), sdk = await import("@/client");
+let orgReads = 0, orgAborted = false, membershipOpts;
+mock.module("react", () => ({ ...React, useEffect: () => {} }));
+mock.module("@/hooks/useAuth", () => ({ default: () => ({ user: { id: "u1" } }) }));
+mock.module("@tanstack/react-query", () => ({ useQueryClient: () => ({}), useQuery: (o) => { if (o.queryKey?.[0] === "memberships") membershipOpts = o; return { data: undefined, isPending: true, isSuccess: false }; } }));
+mock.module("@/client", () => ({ ...sdk, MeService: { readMemberships: ({ signal }) => ++orgReads === 1 ? new Promise((_, reject) => signal?.addEventListener("abort", () => { orgAborted = true; reject(new Error("cancelled")); })) : Promise.resolve({ data: [{ org: { id: "o2" }, roles: [] }] }) } }));
+const { useOrg } = await import("./src/hooks/useOrg.ts"); useOrg();
+const cache = new QueryClient(), obs = new QueryObserver(cache, membershipOpts), unsub = obs.subscribe(() => {});
+try { await cache.cancelQueries({ queryKey: ["memberships"] }); await obs.getCurrentResult().refetch(); equal(orgReads, 2); equal(orgAborted, true); equal(obs.getCurrentResult().data?.[0]?.org?.id, "o2"); } finally { unsub(); cache.clear(); }`
+  const orgRun = spawnSync(process.execPath, ["-e", orgScript], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(orgRun.status, 0, orgRun.stderr || orgRun.stdout)
 })

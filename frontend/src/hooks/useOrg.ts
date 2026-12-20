@@ -15,7 +15,8 @@ export function useOrg() {
   })
   const query = useQuery({
     queryKey: ["memberships", user?.id],
-    queryFn: async () => (await MeService.readMemberships()).data,
+    queryFn: async ({ signal }) =>
+      (await MeService.readMemberships({ signal })).data,
     enabled: !!user,
   })
   const memberships = query.data ?? []

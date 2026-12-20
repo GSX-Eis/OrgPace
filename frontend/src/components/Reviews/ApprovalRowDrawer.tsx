@@ -12,6 +12,10 @@ import { previewCovers } from "@/components/Capacity/Approvals"
 import { capacityKeys } from "@/components/Capacity/queries"
 import { formatCapacityPercent } from "@/components/Capacity/shared"
 import { getOrCreateIdempotencyKey } from "@/components/Collab/CollabApprovalPanel"
+import {
+  patchSummaryLines,
+  patchWorkTitles,
+} from "@/components/Collab/plainLabels"
 import { SetupError } from "@/components/Setup/SetupError"
 import { ApprovalReviewDrawer } from "./ApprovalReviewDrawer"
 import { localizePreview } from "./ApprovalWorkbench"
@@ -303,10 +307,14 @@ function CollabDrawer({
       }),
     onSuccess: (_data, v) => {
       decisionKeys.delete(`${p.id}:${v.d}`)
+      const summary =
+        percent !== undefined
+          ? formatCapacityPercent(percent)
+          : patchSummaryLines(p.ops, { workTitles: patchWorkTitles(p.ops) })[0]
       const subject = [
         !p.has_redacted_cross_department && p.proposed_by_name?.trim(),
         project ?? t("reviews.gate.impactHeading"),
-        percent !== undefined && formatCapacityPercent(percent),
+        summary,
       ]
         .filter(Boolean)
         .join(" · ")

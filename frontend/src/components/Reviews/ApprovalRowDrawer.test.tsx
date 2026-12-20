@@ -106,6 +106,15 @@ const obs = []; for (const d of ["approved", "rejected"]) { await settle(collab(
 equal(JSON.stringify(obs), "[[true,true],[true,true]]");
 await settle(collab({ has_redacted_cross_department: true, proposed_by_name: "SecretProposer", ops: [{ op: "upsert_commitment", commitment: { allocation_percent: 25 } }] }), { d: "approved", reason: null });
 equal(toasts.at(-1)[1].includes("SecretProposer"), false); equal(toasts.at(-1)[1].includes("25%"), true);
+const shift = [];
+for (const d of ["approved", "rejected"]) {
+  await settle(collab({ has_redacted_cross_department: false, proposed_by_name: "合成提案人", ops: [{ op: "shift_work_window", work_id: "w1", work_title: "合成联调", delta_days: 7 }] }), { d, reason: d === "rejected" ? "排期冲突" : null });
+  const copy = toasts.at(-1)[1];
+  shift.push(copy.includes("合成联调") && copy.includes("移动 7 天"));
+}
+equal(JSON.stringify(shift), "[true,true]");
+await settle(collab({ has_redacted_cross_department: true, proposed_by_name: "SecretProposer", ops: [{ op: "shift_work_window", redacted: true, work_id: "w1", work_title: "SecretWork", delta_days: 7 }] }), { d: "approved", reason: null });
+equal(toasts.at(-1)[1].includes("SecretProposer"), false); equal(toasts.at(-1)[1].includes("SecretWork"), false); equal(toasts.at(-1)[1].includes("其他部门调整提议（细节已隐藏）"), true);
 for (const r of [workload, collab({ has_redacted_cross_department: false })]) {
   html(r); cancelled.length = 0; writes.length = 0; order.length = 0; toasts.length = 0;
   mutations[0].opts.onError(new Error("boom"));

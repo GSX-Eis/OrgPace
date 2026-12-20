@@ -177,7 +177,8 @@ function ReviewForm({
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: async () => (await ReviewsService.getReview({ path })).data,
+    queryFn: async ({ signal }) =>
+      (await ReviewsService.getReview({ path, signal })).data,
     retry: false,
   })
   const { stalled, restart } = useStalled(query.isPending)
