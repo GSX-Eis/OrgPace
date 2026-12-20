@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -44,7 +43,6 @@ function ReviewsPage() {
   const { t } = useTranslation()
   const { type = "all" } = Route.useSearch()
   const { org, roles } = useOrg()
-  const client = useQueryClient()
   const queue = useApprovalWorkbench()
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [openKey, setOpenKey] = useState<string | null>(null)
@@ -122,10 +120,7 @@ function ReviewsPage() {
         orgId={org.id}
         revocable={roles.includes("org_admin") ? "admin" : "request"}
         onClose={() => setOpenKey(null)}
-        onDecided={() => {
-          setOpenKey(null)
-          void client.invalidateQueries()
-        }}
+        onDecided={() => setOpenKey(null)}
       />
     </WorkspacePage>
   )

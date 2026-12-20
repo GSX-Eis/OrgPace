@@ -60,7 +60,12 @@
     "confirmItemLine": "{{name}}: {{decision}}",
     "confirmOverallComment": "Overall comment: {{comment}}",
     "submitting": "Submitting...",
-    "confirmSubmit": "Confirm & submit"
+    "confirmSubmit": "Confirm & submit",
+    "fallback": {
+      "timeout": "Loading timed out. Check your network and try again.",
+      "loadFailed": "Could not load the review. Please try again.",
+      "handled": "This request may already have been handled, or you may not have access to it."
+    }
   },
   "gate": {
     "confirmLabel": "I have reviewed the impact preview and confirm approval",
@@ -183,5 +188,14 @@
       "limit": "A safe batch holds at most {{max}} items. Submit the current batch first",
       "submit": "Confirm batch approval ({{count}})"
     }
+  },
+  "feedback": {
+    "approved": "Approved: {{subject}}",
+    "rejected": "Rejected: {{subject}}",
+    "mixed": "Review submitted: {{subject}}",
+    "itemApproved": "{{name}} → {{level}}",
+    "itemRejected": "{{name}} (rejected)",
+    "workloadSubject": "{{name}} · requested load {{percent}}%",
+    "returnedNote": "Rejected items were sent back; the requester can revise and resubmit."
   }
 }

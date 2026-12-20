@@ -60,7 +60,12 @@
     "confirmItemLine": "{{name}}：{{decision}}",
     "confirmOverallComment": "整体意见：{{comment}}",
     "submitting": "正在提交…",
-    "confirmSubmit": "确认提交"
+    "confirmSubmit": "确认提交",
+    "fallback": {
+      "timeout": "加载超时，请检查网络后重试。",
+      "loadFailed": "审批详情加载失败，请重试。",
+      "handled": "该申请可能已被处理，或你无权查看。"
+    }
   },
   "gate": {
     "confirmLabel": "我已核对影响预览，确认批准",
@@ -183,5 +188,14 @@
       "limit": "单次安全批量最多 {{max}} 项，请先提交当前批次",
       "submit": "确认安全批量通过 ({{count}})"
     }
+  },
+  "feedback": {
+    "approved": "已批准：{{subject}}",
+    "rejected": "已拒绝：{{subject}}",
+    "mixed": "已提交审批：{{subject}}",
+    "itemApproved": "{{name}} → {{level}}",
+    "itemRejected": "{{name}}（拒绝）",
+    "workloadSubject": "{{name}} · 申请负荷 {{percent}}%",
+    "returnedNote": "拒绝项已退回，请申请人修改后重提。"
   }
 }

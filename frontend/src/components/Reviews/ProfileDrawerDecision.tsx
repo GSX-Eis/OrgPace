@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { isAxiosError } from "axios"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -8,12 +8,18 @@ import {
   type DecisionInput,
   ReviewsService,
 } from "@/client"
+import { levelLabel } from "@/components/Profile/fields"
 import { LevelBadge } from "@/components/Profile/LevelBadge"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { classifyReviewError, isBlankReason } from "./approvalGates"
+import {
+  type DecisionVerdict,
+  decisionMessage,
+  useDecisionFeedback,
+} from "./decisionFeedback"
 import { ConfirmApproveCheck, RejectPrivacyNote } from "./GateControls"
 import { sectionBox } from "./ImpactPreview"
 
@@ -28,17 +34,19 @@ const optionStyle: Record<DecisionInput["decision"], string> = {
 export function ProfileDrawerDecision({
   orgId,
   requestId,
+  employeeName,
   revocable,
   onDecided,
 }: {
   orgId: string
   requestId: string
+  employeeName: string
   revocable: "admin" | "request"
   /** Called once the decision was saved; the host closes the drawer. */
   onDecided: () => void
 }) {
   const { t } = useTranslation()
-  const client = useQueryClient()
+  const feedback = useDecisionFeedback(orgId)
   const [decisions, setDecisions] = useState<Record<string, DecisionInput>>({})
   const [comment, setComment] = useState("")
   const [ack, setAck] = useState(false)
@@ -70,13 +78,48 @@ export function ProfileDrawerDecision({
           comment: comment.trim() || null,
         },
       }),
+    // The decision is saved: the row leaves the lists and the drawer closes
+    // at once, the server re-read follows without blocking either.
     onSuccess: () => {
-      // Reviews, inbox and the decided profile all change. The decision is
-      // saved: close at once instead of waiting for every active refetch.
-      void client.invalidateQueries()
-      onDecided()
+      const picked = Object.values(decisions)
+      const approved = picked.filter((d) => d.decision === "approved").length
+      const verdict: DecisionVerdict =
+        approved === 0
+          ? "rejected"
+          : approved < picked.length
+            ? "mixed"
+            : "approved"
+      const parts = picked.map((d) => {
+        const item = query.data?.items.find((i) => i.after.id === d.item_id)
+        const name = item?.after.capability.name ?? ""
+        const level = item?.after.after?.level
+          ? levelLabel(
+              item.after.capability.level_rubric,
+              item.after.after.level,
+            )
+          : null
+        if (d.decision === "rejected")
+          return verdict === "mixed"
+            ? t("reviews.feedback.itemRejected", { name })
+            : name
+        return level
+          ? t("reviews.feedback.itemApproved", { name, level })
+          : name
+      })
+      return feedback.decided(
+        { kind: "profile", id: requestId },
+        verdict,
+        decisionMessage(
+          t,
+          verdict,
+          [employeeName, ...parts].join(" · "),
+          revocable,
+        ),
+        onDecided,
+      )
     },
     onError: (error) => {
+      feedback.failed(error)
       setAck(false)
       if (isAxiosError(error) && error.response?.status === 409) {
         // The request changed under us: drop every choice and read it again.

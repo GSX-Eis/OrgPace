@@ -10,12 +10,13 @@ const frontendDir = path.resolve(import.meta.dirname, "../../..")
 // confirmation tick is forced on, so a disabled approve button can only come
 // from a hard lock or `approveDisabled`, never from a missing tick.
 const script = `import { mock } from "bun:test"; import { equal } from "node:assert/strict"; import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server";
-const [R, RQ, CL, AD] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx"].map((p) => import(p)));
+const [R, RQ, CL, AD, SN] = await Promise.all(["react", "@tanstack/react-query", "./src/client/index.ts", "./src/components/Reviews/ApprovalReviewDrawer.tsx", "sonner"].map((p) => import(p)));
 const i18n = (await import("./src/i18n/index.ts")).default, RI = await import("react-i18next");
+mock.module("sonner", () => ({ ...SN, toast: { success: (_t, o) => (order.push("toast"), toasts.push(["ok", o.description])), error: (_t, o) => (order.push("toast"), toasts.push(["err", o.description])) } }));
 mock.module("react-i18next", () => ({ ...RI, useTranslation: () => ({ t: (k, p) => i18n.t(k, p), i18n }) }));
-let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const mutations = [], decides = [], queries = [], reviewCalls = []; let refetches = 0, pendingMutation = false, runInvalidation = async () => {};
+let q = { isPending: true, isError: false, data: undefined }, lastDrawerProps, rejecting = false, persist = false, si = 0; const st = []; const cancelled = [], writes = [], order = [], toasts = []; const mutations = [], decides = [], queries = [], reviewCalls = []; let refetches = 0, pendingMutation = false, runInvalidation = async () => {};
 mock.module("react", () => ({ ...R, useState: (init) => { const v = typeof init === "function" ? init() : init; if (persist) { const i = si++; if (!(i in st)) st[i] = v; return [st[i], (n) => { st[i] = typeof n === "function" ? n(st[i]) : n; }]; } return [v && typeof v === "object" && "confirmed" in v ? { ...v, confirmed: true, rejecting } : v, () => {}]; } }));
-mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: (o) => (queries.push(o), q), useQueryClient: () => ({ invalidateQueries: (...a) => runInvalidation(...a) }), useMutation: (o) => { const m = { opts: o, isPending: pendingMutation, error: null, calls: [], mutate: (v) => { m.calls.push(v); } }; mutations.push(m); return m; } }));
+mock.module("@tanstack/react-query", () => ({ ...RQ, useQuery: (o) => (queries.push(o), q), useQueryClient: () => ({ cancelQueries: async (f) => { cancelled.push(f); order.push("cancel"); }, setQueryData: (k, u) => { writes.push([k, u]); order.push("set"); }, invalidateQueries: (...a) => (order.push("invalidate"), runInvalidation(...a)) }), useMutation: (o) => { const m = { opts: o, isPending: pendingMutation, error: null, calls: [], mutate: (v) => { m.calls.push(v); } }; mutations.push(m); return m; } }));
 mock.module("@tanstack/react-router", () => ({ Link: (p) => createElement("a", { href: p.to.replace("$requestId", p.params?.requestId ?? ""), className: p.className }, p.children) }));
 mock.module("@/client", () => ({ ...CL, ReviewsService: { getReview: async (r) => (reviewCalls.push(["get", r]), { data: { id: "r9" } }), decide: async (r) => (reviewCalls.push(["decide", r]), { data: {} }) }, CollabService: { ...CL.CollabService, decideCollabPatch: async (r) => (decides.push(r), { data: {} }) } }));
 mock.module("@/components/Reviews/ApprovalReviewDrawer", () => ({ ...AD, ApprovalReviewDrawer: ({ open, onOpenChange, title, ...body }) => (lastDrawerProps = body, createElement("div", null, createElement("h2", { "data-testid": "title" }, AD.drawerTitle({ title, ...body }, "FALLBACK")), createElement(AD.DrawerBody, body))) }));
@@ -23,7 +24,7 @@ const { ApprovalRowDrawer } = await import("./src/components/Reviews/ApprovalRow
 const { ProfileDrawerDecision } = await import("./src/components/Reviews/ProfileDrawerDecision.tsx");
 const { AxiosError } = await import("axios");
 const base = { actingForName: null, safeBatchEligible: false, decidable: true, isOwnAppeal: false, selfConsent: false, createdAt: "2026-12-01T00:00:00Z" };
-const html = (row) => { mutations.length = 0; si = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() {}, onClose() {} })); };
+const html = (row) => { mutations.length = 0; si = 0; return renderToStaticMarkup(createElement(ApprovalRowDrawer, { row, orgId: "o1", revocable: "admin", onDecided() { order.push("close"); }, onClose() {} })); };
 const approveOff = (h) => /<button[^>]*data-testid="drawer-approve-btn"[^>]*>/.exec(h)?.[0].includes('disabled=""');
 const LOCK_HARD = "批准后负荷将超过企业设定的负荷上限", LOCK_RESTRICTED = "涉及你无权查看的负荷或项目影响";
 
@@ -81,6 +82,31 @@ equal(h.includes("退回说明将对申请人"), false); equal(h.includes("UAT")
 q = ok([wk("2027-02-01", 35, 30), wk("2027-02-08", 20, 30)]); h = html(workload); equal(approveOff(h), true);
 q = ok(two);
 equal(html({ ...workload, actingForName: "王总" }).includes("王总"), true);
+
+// NERE-2879: workload and collaboration decisions share the same feedback; failures change nothing.
+const settle = async (r, v) => { html(r); cancelled.length = 0; writes.length = 0; order.length = 0; toasts.length = 0; await mutations[0].opts.onSuccess({}, v); };
+const wl = { count: 2, data: [{ id: "w1", status: "pending" }, { id: "w2", status: "pending" }] };
+const statuses = (d) => JSON.stringify(d.data.map((r) => r.status));
+await settle(workload, { approve: true, note: null });
+equal(JSON.stringify(order), JSON.stringify(["cancel", "set", "toast", "close", "invalidate"]));
+equal(JSON.stringify(cancelled), JSON.stringify([{ queryKey: ["capacity", "o1", "requests"], exact: true }]));
+equal(toasts.at(-1)[1].startsWith("已批准：李工 · 申请负荷 85%"), true); equal(toasts.at(-1)[1].includes("审计日志"), true);
+equal(statuses(writes[0][1](wl)), JSON.stringify(["approved", "pending"]));
+await settle(workload, { approve: false, note: "容量不足" });
+equal(toasts.at(-1)[1].startsWith("已拒绝：李工 · 申请负荷 85%"), true); equal(toasts.at(-1)[1].includes("拒绝项已退回"), true); equal(toasts.at(-1)[1].includes("审计日志"), false);
+equal(statuses(writes[0][1](wl)), JSON.stringify(["returned", "pending"]));
+const pendingList = [{ id: "p1" }, { id: "p2" }];
+await settle(collab({ has_redacted_cross_department: false }), { d: "approved", reason: null });
+equal(JSON.stringify(cancelled), JSON.stringify([{ queryKey: ["collab", "o1", "pending-for-me", "workbench"], exact: true }]));
+equal(JSON.stringify(writes[0][1](pendingList)), JSON.stringify([{ id: "p2" }]));
+equal(toasts.at(-1)[1].startsWith("已批准：请求方项目"), true); equal(toasts.at(-1)[1].includes("全员签核生效后不可一键撤回"), true);
+await settle(collab({ has_redacted_cross_department: false }), { d: "rejected", reason: "冲突" });
+equal(toasts.at(-1)[1].startsWith("已拒绝：请求方项目"), true); equal(toasts.at(-1)[1].includes("不可一键撤回"), false);
+for (const r of [workload, collab({ has_redacted_cross_department: false })]) {
+  html(r); cancelled.length = 0; writes.length = 0; order.length = 0; toasts.length = 0;
+  mutations[0].opts.onError(new Error("boom"));
+  equal(toasts.at(-1)[0], "err"); equal(cancelled.length + writes.length, 0); equal(JSON.stringify(order), JSON.stringify(["toast"]));
+}
 
 // Spec-First 5: an appeal shows who and what; the appellant's own appeal is read-only.
 const appeal = { id: "a1", request_id: "r1", item_id: "i1", employee_id: "e1", reason: "证据不足", status: "open", created_at: base.createdAt, resolved_at: null, resolution_note: null, employee_name: "林小雨", capability_name: "数据分析" };
@@ -174,7 +200,7 @@ equal(h.includes('href="/reviews/r8"'), false); equal(h.includes("没有可用�
 // Spec-First 1 / 2 / 5: drive the form the way a user does.
 persist = true; st.length = 0; q = loaded([i1, i2]);
 let decided = 0, invalidated = 0;
-const D = () => { si = 0; mutations.length = 0; return ProfileDrawerDecision({ orgId: "o1", requestId: "r9", revocable: "admin", onDecided: () => { decided++; } }); };
+const D = () => { si = 0; mutations.length = 0; return ProfileDrawerDecision({ orgId: "o1", requestId: "r9", employeeName: "周宁", revocable: "admin", onDecided: () => { decided++; order.push("close"); } }); };
 const all = (n, pred, out = []) => { if (!n || typeof n !== "object") return out; if (Array.isArray(n)) { n.forEach((c) => all(c, pred, out)); return out; } if (pred(n)) out.push(n); return all(n.props?.children, pred, out); };
 const bid = (t, id) => all(t, (n) => n.props?.["data-testid"] === id);
 const submit = (t) => bid(t, "profile-decision-submit")[0].props.disabled;
@@ -195,7 +221,16 @@ q = loaded([i1, i2]); t = D(); submitForm(t);
 equal(JSON.stringify(mutations.at(-1).calls), "[7]");
 await mutations.at(-1).opts.mutationFn(7);
 equal(JSON.stringify(reviewCalls.at(-1)), JSON.stringify(["decide", { path: { org_id: "o1", request_id: "r9" }, body: { revision: 7, decisions: [{ item_id: "i1", decision: "rejected", reason: "证据不足" }, { item_id: "i2", decision: "approved", reason: null }], comment: null } }]));
+order.length = 0; toasts.length = 0; cancelled.length = 0; writes.length = 0;
 await mutations.at(-1).opts.onSuccess(); equal(decided, 1);
+// NERE-2879: the row leaves the pending list and the count drops before the toast and the close; the server re-read runs last.
+equal(JSON.stringify(order), JSON.stringify(["cancel", "set", "toast", "close", "invalidate"]));
+equal(JSON.stringify(cancelled), JSON.stringify([{ queryKey: ["reviews", "o1"], exact: true }]));
+equal(JSON.stringify(writes[0][0]), JSON.stringify(["reviews", "o1"]));
+equal(JSON.stringify(writes[0][1]({ data: [{ id: "r9" }, { id: "r7" }], count: 2 })), JSON.stringify({ data: [{ id: "r7" }], count: 1 }));
+equal(writes[0][1](undefined), undefined);
+equal(toasts.at(-1)[0], "ok"); equal(toasts.at(-1)[1].startsWith("已提交审批：周宁 · 数据建模（拒绝） · 系统设计 → L2"), true);
+equal(toasts.at(-1)[1].includes("一键撤回并恢复原版本") && toasts.at(-1)[1].includes("拒绝项已退回"), true);
 // All approved: only the explicit tick unlocks submit; changing a choice drops the tick again.
 st.length = 0; t = D(); bid(t, "item-approved")[0].props.onClick(); bid(t, "item-approved")[1].props.onClick(); t = D();
 equal(submit(t), true); equal(typeOf(t, "RejectPrivacyNote").length, 0); submitForm(t); equal(mutations.at(-1).calls.length, 0); typeOf(t, "ConfirmApproveCheck")[0].props.onChange(true); t = D(); equal(submit(t), false);
@@ -203,14 +238,17 @@ bid(t, "item-rejected")[0].props.onClick(); bid(t, "item-approved")[0].props.onC
 // Spec-First 5: a 409 keeps the drawer open, drops every choice and reads the request again.
 typeOf(t, "ConfirmApproveCheck")[0].props.onChange(true); t = D(); equal(submit(t), false);
 const conflict = new AxiosError("x", "ERR", {}, {}, { status: 409, headers: {}, data: {}, statusText: "", config: {} });
-const before = refetches; mutations.at(-1).opts.onError(new Error("boom")); equal(refetches, before);
+const before = refetches; order.length = 0; toasts.length = 0; cancelled.length = 0; writes.length = 0;
+mutations.at(-1).opts.onError(new Error("boom")); equal(refetches, before);
+// NERE-2879: a failed save toasts the reason, keeps the drawer open and leaves lists and counts alone.
+equal(toasts.at(-1)[0], "err"); equal(decided, 1); equal(cancelled.length + writes.length, 0); equal(JSON.stringify(order), JSON.stringify(["toast"]));
 mutations.at(-1).opts.onError(conflict); equal(refetches, before + 1); t = D();
 equal(decided, 1); equal(submit(t), true); equal(bid(t, "item-approved").every((b) => b.props["aria-pressed"] === false), true);
 equal(all(t, (n) => n.props?.role === "alert").length, 1); equal(JSON.stringify(t).includes("内容已更新"), true);
 persist = false; st.length = 0;
 // Gate 1 round 1: before/after levels side by side, a 409 followed by a plain 403, and closing without waiting for refetches.
 q = loaded([item("i4", "系统设计", { before: { level: "L1", assessment_status: "tentative", statement: "旧判断" } })]);
-equal(/>L1<[\\s\\S]*>L2</.test(renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", revocable: "admin", onDecided() {} }))), true);
+equal(/>L1<[\\s\\S]*>L2</.test(renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", employeeName: "周宁", revocable: "admin", onDecided() {} }))), true);
 persist = true; st.length = 0; q = loaded([i1]);
 let reviewForm = D(); bid(reviewForm, "item-approved")[0].props.onClick();
 reviewForm = D(); typeOf(reviewForm, "ConfirmApproveCheck")[0].props.onChange(true);
@@ -221,12 +259,12 @@ equal(refetches, readsBeforeConflict + 1);
 for (const status of [403, 404]) { q = failed(status); const postConflict = D(); equal(JSON.stringify(postConflict).includes("内容已更新"), true); equal(bid(postConflict, "profile-decision-submit").length, 0); }
 q = failed(403, { "x-error-code": "self_approval_forbidden" }); equal(bid(D(), "self-approval-forbidden").length, 1);
 persist = false; st.length = 0;
-let finishRefetch; runInvalidation = () => new Promise((resolve) => { finishRefetch = resolve; });
+runInvalidation = () => new Promise(() => {});
 q = loaded([i1]); let closed = 0;
-renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", revocable: "admin", onDecided: () => { closed++; } }));
-const success = mutations.at(-1).opts.onSuccess(); await Promise.resolve();
-const closedBeforeRefetch = closed; finishRefetch(); await success;
-equal(closedBeforeRefetch, 1); equal(closed, 1); runInvalidation = async () => {};
+renderToStaticMarkup(createElement(ProfileDrawerDecision, { orgId: "o1", requestId: "r9", employeeName: "周宁", revocable: "admin", onDecided: () => { closed++; } }));
+order.length = 0; await mutations.at(-1).opts.onSuccess();
+// The re-read never ends here, yet the save already closed the drawer and the re-read is the last step.
+equal(closed, 1); equal(order.at(-1), "invalidate"); runInvalidation = async () => {};
 // NERE-2820 CB-2: only has_redacted_cross_department redacts; department_scoped alone keeps the banner, bar and exact lock.
 const acting = (o) => ({ ...collab(o), actingForName: "王总" });
 const critical = (owner_missing) => [{ goal_id: "g9", project_name: "核心账务升级", is_critical_path: true, delay_workdays: 3, goal_owner_approval_missing: owner_missing }];
