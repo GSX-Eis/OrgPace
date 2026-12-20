@@ -17,7 +17,8 @@ function formatIsoDateUtc(ms: number): string | null {
   if (!Number.isFinite(ms)) return null
   const date = new Date(ms)
   const year = date.getUTCFullYear()
-  if (year < MIN_ISO_YEAR || year > MAX_ISO_YEAR) return null
+  // Guard against NaN from out-of-range Date timestamps before calling toISOString().
+  if (!(year >= MIN_ISO_YEAR && year <= MAX_ISO_YEAR)) return null
   return date.toISOString().slice(0, 10)
 }
 
@@ -127,7 +128,13 @@ export function isMondayIso(iso: string): boolean {
 
 export function weekdaysIso(mondayIso: string): string[] {
   if (!parseIsoDateUtc(mondayIso)) return []
-  return Array.from({ length: 5 }, (_, index) => addDaysIso(mondayIso, index)!)
+  const days: string[] = []
+  for (let index = 0; index < 5; index += 1) {
+    const day = addDaysIso(mondayIso, index)
+    if (!day) return []
+    days.push(day)
+  }
+  return days
 }
 
 export function areConsecutiveWeeks(sortedWeeks: string[]): boolean {

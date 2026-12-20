@@ -108,3 +108,20 @@ test("NERE-2910 CB1 4-digit year window bounds and timestamp comparison", () => 
   equal(isWeekInWindow("0001-01-01", "0001-01-01", 8), true)
   equal(addDaysIso("0001-01-01", 56), "0001-02-26")
 })
+
+test("adjustment weekdays stay within the ISO year range", () => {
+  equal(
+    weekdaysIso("9999-12-27").join(","),
+    ["9999-12-27", "9999-12-28", "9999-12-29", "9999-12-30", "9999-12-31"].join(
+      ",",
+    ),
+  )
+  equal(weekdaysIso("9999-12-31").length, 0)
+})
+
+test("date helpers reject spans outside the calendar range", () => {
+  const start = "2027-01-11"
+  equal(addDaysIso(start, 100_000_001), null)
+  equal(toWindowMondayIso(start, 15_000_000), null)
+  equal(isWeekInWindow(start, start, 15_000_000), false)
+})
