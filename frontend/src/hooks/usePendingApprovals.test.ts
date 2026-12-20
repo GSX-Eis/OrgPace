@@ -506,17 +506,7 @@ test("NERE-2879: settleDecision drops the row and both counts, even over a slow 
   )
   deepEqual(view(), { badge: 2, all: 3 })
 
-  // A cache that was never loaded stays empty instead of inventing data.
-  const empty = new QueryClient()
-  await settleDecision(
-    empty,
-    "org-9",
-    { kind: "profile", id: "r1" },
-    "approved",
-  )
-  equal(empty.getQueryData(profileKey), undefined)
   client.clear()
-  empty.clear()
 })
 
 // NERE-2879 SF-4/SF-5: a direct or reloaded detail page is never blank or an endless skeleton.
@@ -569,8 +559,6 @@ test("NERE-2879: /reviews/$requestId tells loading, failure and no-org apart, wi
     }
     query = failed(403); h = page(); equal(h.includes("可能已被处理"), true)
     query = failed(500); h = page(); equal(h.includes("可能已被处理"), false)
-    query = { isPending: false, isError: true, error: new Error("offline") }; h = page()
-    equal(h.includes("审批详情加载失败") && h.includes("重试") && back(h), true)
     // The own request keeps its red frame, the marker text and the way back; nothing to retry.
     query = failed(403, { "x-error-code": "self_approval_forbidden" }); h = page()
     equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true)

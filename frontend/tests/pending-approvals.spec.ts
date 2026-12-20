@@ -232,32 +232,17 @@ test("审批抽屉提交：成功即移除并提示，失败保留现场且不�
           owner_reviewed: true,
           items: [
             {
-              before: null,
               after: {
                 id: crypto.randomUUID(),
                 op: "add",
-                capability: {
-                  id: crypto.randomUUID(),
-                  key: "skill_1",
-                  name: "合成能力",
-                  category: null,
-                  description: null,
-                  level_rubric: null,
-                },
-                target_claim_id: null,
+                capability: { name: "合成能力", level_rubric: null },
                 after: {
                   statement: "合成陈述",
                   level: "routine",
                   assessment_status: "confirmed",
                 },
-                explanation: null,
-                uncertainty: null,
-                owner_statement: null,
               },
-              evidence: [],
-              jira_only: false,
               approvable: true,
-              approval_blocked_reason: null,
             },
           ],
         },
@@ -324,7 +309,7 @@ test("审批抽屉提交：成功即移除并提示，失败保留现场且不�
   expect(posts[second.id]).toBe(2)
 })
 
-test("审批详情页直达：已处理、无权、本人、超时都有明确提示、重试与返回出口", async ({
+test("审批详情页直达：已处理、无权、超时都有明确提示、重试与返回出口", async ({
   page,
   request,
 }) => {
@@ -354,28 +339,12 @@ test("审批详情页直达：已处理、无权、本人、超时都有明确�
   await back.click()
   await expect(page).toHaveURL("/reviews")
 
-  // 本人申请：红框与标识保留，没有重试，只能返回。
   await page.unroute(url)
-  await page.route(url, (route) =>
-    route.fulfill({
-      status: 403,
-      headers: { "x-error-code": "self_approval_forbidden" },
-      json: { detail: "self" },
-    }),
-  )
-  await page.goto(`/reviews/${id}`)
-  await expect(page.getByTestId("self-approval-forbidden")).toContainText(
-    "SelfApprovalForbidden",
-  )
-  await expect(retry).toHaveCount(0)
-  await expect(back).toBeVisible()
-
   // 请求迟迟没有响应：超时后出现提示，重试可恢复，不会一直停在骨架屏。
-  await page.unroute(url)
   await page.route(url, () => {})
   await page.clock.install()
   await page.goto(`/reviews/${id}`)
-  await expect(page.getByRole("status")).toBeVisible()
+  await expect(page.getByRole("status", { name: "正在加载" })).toBeVisible()
   await page.clock.fastForward(16_000)
   await expect(alert).toContainText("加载超时")
   await page.unroute(url)
