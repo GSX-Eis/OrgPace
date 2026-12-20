@@ -272,6 +272,7 @@ test("审批抽屉提交：成功即移除并提示，失败保留现场且不�
   await queueRow(page, "profile", first.id).getByRole("button").first().click()
   await drawer.getByTestId("item-approved").click()
   await drawer.getByTestId("approve-confirm-check").check()
+  const readsBefore = listReads
   await drawer.getByTestId("profile-decision-submit").click()
   await expect(
     page.getByText("已批准：合成员工甲 · 合成能力 → routine"),
@@ -283,8 +284,7 @@ test("审批抽屉提交：成功即移除并提示，失败保留现场且不�
   )
   await expect(badge(1)).toBeVisible()
   // 服务端复读后该条也不回流，且没有重复提交。
-  const reads = listReads
-  await expect.poll(() => listReads).toBeGreaterThan(reads)
+  await expect.poll(() => listReads).toBeGreaterThan(readsBefore)
   await expect(queueRow(page, "profile", first.id)).toHaveCount(0)
   expect(posts[first.id]).toBe(1)
 
