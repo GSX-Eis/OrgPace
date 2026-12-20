@@ -151,6 +151,75 @@ test("WorkloadRingBadge encodes 70%, 100%, 105%, hold=20%, and unconfirmed state
   }
 })
 
+test("stale self-report is excluded from the known overload", async () => {
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(Timeline, {
+          row: makeWorkloadRow({
+            weeks: [
+              {
+                week_start: "2027-01-11",
+                status: "stale",
+                capacity_percent: 60,
+                other_percent: 40,
+                platform_percent: 70,
+                load_state: "unconfirmed",
+                hold_percent: 0,
+                holds: [],
+                legacy_start: false,
+                confirmed_at: "2026-11-02T00:00:00Z",
+              },
+            ],
+          }),
+          onSelect: () => {},
+        }),
+      ),
+    )
+    equal(html.includes('data-load-state="over_limit"'), true)
+    equal(html.includes("70% / 60%"), true)
+    equal(html.includes("需重新确认"), true)
+    equal(html.includes("110%"), false)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})
+
+test("unconfirmed overload does not add a cell element", () => {
+  const render = (platform_percent: number) =>
+    renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(Timeline, {
+          row: makeWorkloadRow({
+            weeks: [
+              {
+                week_start: "2027-01-11",
+                status: "unconfirmed",
+                capacity_percent: 60,
+                other_percent: null,
+                platform_percent,
+                hold_percent: 0,
+                holds: [],
+                confirmed_at: null,
+                legacy_start: false,
+              },
+            ],
+          }),
+          onSelect: () => {},
+        }),
+      ),
+    )
+  const count = (html: string) =>
+    (html.match(/<[a-z][a-z0-9-]*(?=[\s>])/g) ?? []).length
+  equal(count(render(70)), count(render(60)))
+})
+
 test("NERE-2883 C5 an unconfirmed week over its leave cap renders red with the real percentage", async () => {
   const prev = i18n.language
   try {

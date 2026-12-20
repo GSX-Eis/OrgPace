@@ -123,11 +123,18 @@ test("经理在团队负荷页看到当前参考和正式答复的口径说明",
   await expect(page).toHaveURL(new RegExp(`week=${shift(1)}`))
   await page.reload()
   await expect(dates.first()).toHaveAttribute("datetime", shift(1))
-  // NERE-2883: jump to any date; a Wednesday snaps to its Monday
-  await page.getByRole("button", { name: /选择起始周/ }).click()
+  // NERE-2883: jump to any date; keyboard opens straight to the date input, Escape returns focus
+  const picker = page.getByRole("button", { name: /选择起始周/ })
+  await picker.press("Enter")
+  const jumpInput = page.getByLabel("跳转到日期")
+  await expect(jumpInput).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(picker).toBeFocused()
+  // a Wednesday snaps to its Monday
+  await picker.click()
   const wednesday = new Date(shift(5))
   wednesday.setUTCDate(wednesday.getUTCDate() + 2)
-  await page.getByLabel("跳转到日期").fill(wednesday.toISOString().slice(0, 10))
+  await jumpInput.fill(wednesday.toISOString().slice(0, 10))
   await page.getByRole("button", { name: "跳转", exact: true }).click()
   await expect(dates.first()).toHaveAttribute("datetime", shift(5))
   await page.getByRole("button", { name: "回到本周" }).click()

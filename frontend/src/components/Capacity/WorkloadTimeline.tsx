@@ -11,6 +11,7 @@ import { formatDate } from "@/i18n/format"
 import { cn } from "@/lib/utils"
 import { addWeeks, DAY_MS, overlaps, weekRange } from "./dateUtils"
 import {
+  effectiveLoadPercent,
   forecastOccupiedPercent,
   forecastSourceLabel,
   forecastSurface,
@@ -296,7 +297,7 @@ export function Timeline({
                   const ringTotal = isPreview
                     ? previewTotal
                     : band === "overloaded"
-                      ? occupiedPercent(week)
+                      ? effectiveLoadPercent(week)
                       : heldOnly
                         ? week.platform_percent
                         : confirmedTotal
@@ -326,7 +327,7 @@ export function Timeline({
                   )
                 })()}
               </div>
-              {(week.status !== "unconfirmed" || band === "overloaded") && (
+              {week.status !== "unconfirmed" && (
                 <span
                   className={cn(
                     "mt-0.5 block font-semibold tabular-nums",
@@ -355,10 +356,19 @@ export function Timeline({
                   </span>
                 </>
               )}
-              <span className="block text-muted-foreground">
-                {t("capacity.gantt.allocatedLine", {
-                  percent: formatCapacityPercent(allocation),
-                })}
+              <span
+                className={cn(
+                  "block",
+                  week.status === "unconfirmed" && band === "overloaded"
+                    ? "font-semibold tabular-nums text-red-700 dark:text-red-300"
+                    : "text-muted-foreground",
+                )}
+              >
+                {week.status === "unconfirmed" && band === "overloaded"
+                  ? `${label} · ${t("capacity.gantt.allocatedLine", { percent: formatCapacityPercent(allocation) })}`
+                  : t("capacity.gantt.allocatedLine", {
+                      percent: formatCapacityPercent(allocation),
+                    })}
               </span>
               {elasticUsed > 0 && (
                 <span className="mt-0.5 inline-block rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[11px] font-medium text-amber-900 dark:text-amber-200">

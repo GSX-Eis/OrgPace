@@ -114,9 +114,7 @@ export function TeamWorkload({
   const [localView, setLocalView] = useState<TeamWorkloadView>({})
   const view = controlledView ?? localView
   const setView = onViewChange ?? setLocalView
-  const [quickFilter, setQuickFilter] = useState<TeamQuickFilter>(
-    view.overloadWeek ? "overload" : "all",
-  )
+  const [localFilter, setLocalFilter] = useState<TeamQuickFilter>("all")
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(),
   )
@@ -163,6 +161,8 @@ export function TeamWorkload({
     isWeekInWindow(startWeek, view.overloadWeek)
       ? view.overloadWeek
       : undefined
+  // Derive single-week filter from the effective locked week so URL updates never split from UI state.
+  const quickFilter: TeamQuickFilter = overloadWeek ? "overload" : localFilter
   const shifted = useQuery({
     queryKey: capacityKeys.workloadTeam(orgId, fromWeek),
     queryFn: () => list(fromWeek),
@@ -375,20 +375,20 @@ export function TeamWorkload({
     })
   }
   const clearOverload = () => {
-    setQuickFilter("all")
+    setLocalFilter("all")
     setView({ ...view, overloadWeek: undefined })
   }
   const selectQuickFilter = (key: TeamQuickFilter) => {
     if (key === "overload" && overloadWeek) return clearOverload()
-    setQuickFilter(key)
+    setLocalFilter(key)
     if (key !== "all") setCollapsedGroups(new Set())
     if (view.overloadWeek) setView({ ...view, overloadWeek: undefined })
   }
   const toggleOverloadWeek = (week: string) => {
     if (week === overloadWeek) return clearOverload()
-    setQuickFilter("overload")
+    setLocalFilter("all")
     setCollapsedGroups(new Set())
-    setView({ ...view, overloadWeek: week })
+    setView({ week: startWeek, overloadWeek: week })
   }
   const overloadFiltering = quickFilter === "overload"
   const externalHidden =

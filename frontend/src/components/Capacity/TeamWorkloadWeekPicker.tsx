@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import {
@@ -22,6 +22,12 @@ export function TeamWorkloadWeekPicker({
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [date, setDate] = useState("")
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [open])
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -37,31 +43,35 @@ export function TeamWorkloadWeekPicker({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        <div className="flex items-end gap-1.5 p-1.5">
+        <form
+          className="flex items-end gap-1.5 p-1.5"
+          // Keep typeahead and Tab inside the form; let Escape close the menu.
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") event.stopPropagation()
+          }}
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (!date) return
+            onPick(date)
+            setOpen(false)
+          }}
+        >
           <div className="space-y-1">
             <Label htmlFor="team-week-date" className="text-xs">
               {t("capacity.team.jumpToDate")}
             </Label>
             <Input
+              ref={inputRef}
               id="team-week-date"
               type="date"
               value={date}
-              // Menu typeahead must not swallow keystrokes typed into the date field.
-              onKeyDown={(event) => event.stopPropagation()}
               onChange={(event) => setDate(event.target.value)}
             />
           </div>
-          <Button
-            size="sm"
-            disabled={!date}
-            onClick={() => {
-              onPick(date)
-              setOpen(false)
-            }}
-          >
+          <Button type="submit" size="sm" disabled={!date}>
             {t("capacity.team.jumpBtn")}
           </Button>
-        </div>
+        </form>
       </DropdownMenuContent>
     </DropdownMenu>
   )

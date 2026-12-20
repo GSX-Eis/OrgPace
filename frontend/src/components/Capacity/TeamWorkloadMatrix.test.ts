@@ -857,6 +857,21 @@ deepEqual([gantt.groups.length, gantt.redactedDepartments, ids(tree, "external-d
 // C10: an overloadWeek outside the window is ignored instead of locking an invisible column
 tree = TeamWorkload({ orgId: "org", view: { overloadWeek: "2027-06-07" } })
 equal(gantts(tree)[0].props.overloadWeek, undefined)
+// Gate 1: locking a column pins the window start week; an expired lock keeps "all groups" active
+let nextView
+const open = TeamWorkload({
+  orgId: "org",
+  view: {},
+  onViewChange: (next) => { nextView = next },
+})
+gantts(open)[0].props.onToggleOverloadWeek(W6)
+deepEqual(nextView, { week: W5, overloadWeek: W6 })
+const expired = TeamWorkload({
+  orgId: "org",
+  view: { week: W5, overloadWeek: "2027-06-07" },
+})
+const pressed = find(expired, (n) => n.props["aria-pressed"] === true)
+equal(pressed.some((n) => n.props.children === "capacity.team.filterAllGroups"), true)
 `
 const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
 for (const [name, script] of [
