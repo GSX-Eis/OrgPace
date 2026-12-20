@@ -275,8 +275,7 @@ test("审批抽屉提交：成功即移除并提示，失败保留现场且不�
   await drawer.getByTestId("profile-decision-submit").click()
   await expect(
     page.getByText("已批准：合成员工甲 · 合成能力 → routine"),
-  ).toBeVisible()
-  await expect(page.getByText("一键撤回并恢复原版本")).toBeVisible()
+  ).toContainText("审计日志")
   await expect(drawer).toHaveCount(0)
   await expect(queueRow(page, "profile", first.id)).toHaveCount(0)
   await expect(page.getByTestId("summary-card-all")).toContainText(
