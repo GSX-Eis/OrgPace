@@ -44,7 +44,7 @@ import {
 } from "@/components/ui/select"
 import { useOrg } from "@/hooks/useOrg"
 import { cn } from "@/lib/utils"
-import { addWeeks, isWeekInWindow, toMondayIso } from "./dateUtils"
+import { addDaysIso, isWeekInWindow, toWindowMondayIso } from "./dateUtils"
 import { ForecastPolicyPanel } from "./ForecastPolicyPanel"
 import { capacityKeys, invalidateWorkloadMutation } from "./queries"
 import {
@@ -363,7 +363,7 @@ export function TeamWorkload({
   if (current.isError) return <ProfileError retry={() => current.refetch()} />
 
   const goToWeek = (date: string) => {
-    const week = toMondayIso(date)
+    const week = toWindowMondayIso(date, 8)
     if (!week) return
     setDialog(null)
     const nextOverloadWeek =
@@ -375,6 +375,10 @@ export function TeamWorkload({
       overloadWeek: nextOverloadWeek,
     })
   }
+  const prevWeekStart = startWeek ? addDaysIso(startWeek, -7) : null
+  const nextWeekStart = startWeek ? addDaysIso(startWeek, 7) : null
+  const canGoPrev = !!(prevWeekStart && toWindowMondayIso(prevWeekStart, 8))
+  const canGoNext = !!(nextWeekStart && toWindowMondayIso(nextWeekStart, 8))
   const clearOverload = () => {
     setLocalFilter("all")
     setView({ ...view, overloadWeek: undefined })
@@ -468,7 +472,8 @@ export function TeamWorkload({
             <Button
               size="sm"
               variant="outline"
-              onClick={() => goToWeek(addWeeks(startWeek, -1))}
+              disabled={!canGoPrev}
+              onClick={() => prevWeekStart && goToWeek(prevWeekStart)}
               aria-label={t("capacity.team.prevPeriod")}
             >
               <ChevronLeft aria-hidden="true" />
@@ -488,7 +493,8 @@ export function TeamWorkload({
             <Button
               size="sm"
               variant="outline"
-              onClick={() => goToWeek(addWeeks(startWeek, 1))}
+              disabled={!canGoNext}
+              onClick={() => nextWeekStart && goToWeek(nextWeekStart)}
               aria-label={t("capacity.team.nextPeriod")}
             >
               <span className="hidden xl:inline">

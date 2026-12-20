@@ -9,6 +9,11 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  MAX_WINDOW_DATE,
+  MIN_WINDOW_DATE,
+  toWindowMondayIso,
+} from "./dateUtils"
 import { weekLabel } from "./shared"
 
 /** Jump the team window to any calendar date (the caller aligns it to its Monday). */
@@ -51,7 +56,7 @@ export function TeamWorkloadWeekPicker({
           }}
           onSubmit={(event) => {
             event.preventDefault()
-            if (!date) return
+            if (!date || !toWindowMondayIso(date, 8)) return
             onPick(date)
             setOpen(false)
           }}
@@ -64,11 +69,17 @@ export function TeamWorkloadWeekPicker({
               ref={inputRef}
               id="team-week-date"
               type="date"
+              min={MIN_WINDOW_DATE}
+              max={MAX_WINDOW_DATE}
               value={date}
               onChange={(event) => setDate(event.target.value)}
             />
           </div>
-          <Button type="submit" size="sm" disabled={!date}>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={!date || !toWindowMondayIso(date, 8)}
+          >
             {t("capacity.team.jumpBtn")}
           </Button>
         </form>

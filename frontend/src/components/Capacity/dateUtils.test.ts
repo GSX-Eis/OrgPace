@@ -8,9 +8,12 @@ import {
   currentMondayIso,
   isMondayIso,
   isWeekInWindow,
+  MAX_WINDOW_DATE,
+  MIN_WINDOW_DATE,
   overlaps,
   parseIsoDateUtc,
   toMondayIso,
+  toWindowMondayIso,
   weekdaysIso,
   weekRange,
 } from "./dateUtils"
@@ -78,4 +81,47 @@ test("NERE-2883 C10 toMondayIso snaps to Monday and rejects invalid dates; windo
   equal(isWeekInWindow("2027-01-11", "2027-03-01"), true) // 8th column
   equal(isWeekInWindow("2027-01-11", "2027-03-08"), false) // 9th week
   equal(isWeekInWindow("2027-01-11", "2027-01-04"), false)
+})
+
+test("NERE-2910 CB1 4-digit year window bounds and timestamp comparison", () => {
+  equal(MIN_WINDOW_DATE, "0001-01-01")
+  equal(MAX_WINDOW_DATE, "9999-11-07")
+  // F1: last valid 8-week window start
+  equal(toWindowMondayIso("9999-11-05", 8), "9999-11-01")
+  equal(toWindowMondayIso("9999-11-07", 8), "9999-11-01")
+  equal(addWeeks("9999-11-01", 8), "9999-12-27")
+  equal(isWeekInWindow("9999-11-01", "9999-11-01", 8), true)
+  equal(isWeekInWindow("9999-11-01", "9999-12-26", 8), true)
+  equal(isWeekInWindow("9999-11-01", "9999-12-27", 8), false)
+  // F2: 8-week endpoint overflows year 9999
+  equal(addDaysIso("9999-11-08", 56), null)
+  equal(toWindowMondayIso("9999-11-08", 8), null)
+  equal(toWindowMondayIso("9999-12-31", 8), null)
+  equal(isWeekInWindow("9999-11-08", "9999-11-08", 8), false)
+  equal(isWeekInWindow("9999-12-27", "9999-12-27", 8), false)
+  // F4: lower bound rejects year < 1 without negative truncated strings
+  equal(parseIsoDateUtc("0001-01-01")?.toISOString().slice(0, 10), "0001-01-01")
+  equal(parseIsoDateUtc("0000-01-01"), null)
+  equal(addDaysIso("0001-01-01", -7), null)
+  equal(toMondayIso("0001-01-01"), "0001-01-01")
+  equal(toWindowMondayIso("0001-01-01", 8), "0001-01-01")
+  equal(isWeekInWindow("0001-01-01", "0001-01-01", 8), true)
+  equal(addDaysIso("0001-01-01", 56), "0001-02-26")
+})
+
+test("adjustment weekdays stay within the ISO year range", () => {
+  equal(
+    weekdaysIso("9999-12-27").join(","),
+    ["9999-12-27", "9999-12-28", "9999-12-29", "9999-12-30", "9999-12-31"].join(
+      ",",
+    ),
+  )
+  equal(weekdaysIso("9999-12-31").length, 0)
+})
+
+test("date helpers reject spans outside the calendar range", () => {
+  const start = "2027-01-11"
+  equal(addDaysIso(start, 100_000_001), null)
+  equal(toWindowMondayIso(start, 15_000_000), null)
+  equal(isWeekInWindow(start, start, 15_000_000), false)
 })

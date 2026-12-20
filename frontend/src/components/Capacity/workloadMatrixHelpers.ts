@@ -1,5 +1,5 @@
 import type { CarryOverPlanItem, WeekLoad, WorkloadPublic } from "@/client"
-import { addWeeks, parseIsoDateUtc } from "./dateUtils"
+import { addDaysIso, parseIsoDateUtc } from "./dateUtils"
 import { effectiveWeekCap, isWeekOverLimit, occupiedPercent } from "./shared"
 import {
   resolveWorkloadRingState,
@@ -283,7 +283,9 @@ export function computeAdjustmentOverLimit(
     let cursor = startWeek
     for (let i = 0; i < 52 && cursor <= endWeek; i += 1) {
       weeksToCheck.push(cursor)
-      cursor = addWeeks(cursor, 1)
+      const next = addDaysIso(cursor, 7)
+      if (!next) break
+      cursor = next
     }
   } else if (startWeek) {
     weeksToCheck.push(startWeek)

@@ -16,6 +16,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import i18n from "@/i18n"
 import zhCapacity from "@/i18n/locales/zh-CN/capacity.json"
 import zhCollab from "@/i18n/locales/zh-CN/collab.json"
+import { Route as CapacityRoute } from "@/routes/_layout/capacity"
 import { BorrowContextBanner } from "./BorrowContextBanner"
 import { addWeeks } from "./dateUtils"
 import { capacityKeys } from "./queries"
@@ -882,6 +883,26 @@ pagePrev({ week: W6, overloadWeek: W6 })
 deepEqual(pagedView, { week: W5, overloadWeek: W6 })
 pagePrev({ week: W6 })
 deepEqual(pagedView, { week: undefined, overloadWeek: undefined })
+// NERE-2910 F3: boundary paging buttons disable and no-op; picker rejects overflowing dates
+const windowChanges = []
+for (const [week, direction] of [["9999-11-01", "next"], ["0001-01-01", "prev"]]) {
+  const tree = TeamWorkload({ orgId: "org", view: { week }, onViewChange: (next) => windowChanges.push(next) })
+  const [button] = find(tree, (n) => n.props["aria-label"] === "capacity.team." + direction + "Period")
+  equal(button.props.disabled, true)
+  button.props.onClick()
+}
+let pickedDate = ""
+mock.module("react", () => ({ ...R, useRef: (current) => ({ current }), useEffect: () => {},
+  useState: (initial) => typeof initial === "boolean" ? [true, () => {}] : [pickedDate, (v) => { pickedDate = v }] }))
+const { TeamWorkloadWeekPicker } = await import("./src/components/Capacity/TeamWorkloadWeekPicker")
+const picker = () => TeamWorkloadWeekPicker({ start: "9999-11-01", onPick: (date) => windowChanges.push(date) })
+const [input] = find(picker(), (n) => n.props.id === "team-week-date")
+deepEqual([input.props.min, input.props.max], ["0001-01-01", "9999-11-07"])
+input.props.onChange({ target: { value: "9999-11-08" } })
+const invalid = picker()
+equal(find(invalid, (n) => n.props.type === "submit")[0].props.disabled, true)
+find(invalid, (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} })
+deepEqual(windowChanges, [])
 `
 const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
 for (const [name, script] of [
@@ -1113,4 +1134,59 @@ test("NERE-2751 CB1 tier follows the org regular quota and the person's cap", ()
   ] as const) {
     equal(resolveCappedRingState(total, regular, cap), expected, `${total}`)
   }
+})
+
+test("NERE-2910 CB1 capacity route validateSearch enforces 4-digit 8-week window bounds", () => {
+  const validate = CapacityRoute.options.validateSearch
+  equal(typeof validate, "function")
+  if (typeof validate !== "function") return
+  // F1: last valid 8-week start keeps snapped Monday
+  deepEqual(
+    validate({
+      tab: "team",
+      week: "9999-11-05",
+      overloadWeek: "9999-11-05",
+    }),
+    {
+      tab: "team",
+      week: "9999-11-01",
+      overloadWeek: "9999-11-01",
+    },
+  )
+  // F2: overflowing week is dropped while valid 4-digit overloadWeek stays Monday-snapped
+  deepEqual(
+    validate({
+      tab: "team",
+      week: "9999-11-08",
+      overloadWeek: "9999-11-08",
+    }),
+    {
+      tab: "team",
+      week: undefined,
+      overloadWeek: "9999-11-08",
+    },
+  )
+  // F4: lower bound keeps 0001-01-01 and drops year 0000
+  deepEqual(
+    validate({
+      tab: "team",
+      week: "0001-01-01",
+      overloadWeek: "0000-12-31",
+    }),
+    {
+      tab: "team",
+      week: "0001-01-01",
+      overloadWeek: undefined,
+    },
+  )
+})
+
+test("adjustment reports the last unverified week once", () => {
+  const first = "9999-12-20"
+  const last = "9999-12-27"
+  const workload = row("a", null, [week(first, 0)])
+  deepEqual(
+    computeAdjustmentOverLimit(workload, first, last, 20).unverifiedWeeks,
+    [last],
+  )
 })

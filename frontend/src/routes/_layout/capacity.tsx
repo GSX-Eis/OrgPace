@@ -2,7 +2,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { tabSearch } from "@/components/Admin/AdminTabs"
-import { toMondayIso } from "@/components/Capacity/dateUtils"
+import { toMondayIso, toWindowMondayIso } from "@/components/Capacity/dateUtils"
 import { MyWorkload } from "@/components/Capacity/MyWorkload"
 import {
   useCapacityDisabled,
@@ -22,8 +22,12 @@ const RETIRED_COLLAB_TABS = new Set([
   "borrows",
 ])
 
-/** Invalid dates are dropped silently; any valid date is snapped to its Monday. */
+/** Invalid or overflowing dates are dropped silently; valid dates snap to their Monday. */
 const weekParam = (value: unknown) =>
+  typeof value === "string"
+    ? (toWindowMondayIso(value, 8) ?? undefined)
+    : undefined
+const overloadWeekParam = (value: unknown) =>
   typeof value === "string" ? (toMondayIso(value) ?? undefined) : undefined
 
 export const Route = createFileRoute("/_layout/capacity")({
@@ -33,7 +37,7 @@ export const Route = createFileRoute("/_layout/capacity")({
   ): { tab?: string; week?: string; overloadWeek?: string } => ({
     ...tabSearch(search),
     week: weekParam(search.week),
-    overloadWeek: weekParam(search.overloadWeek),
+    overloadWeek: overloadWeekParam(search.overloadWeek),
   }),
   beforeLoad: ({ search }) => {
     const { tab } = search
