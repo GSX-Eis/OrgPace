@@ -182,10 +182,22 @@ export function occupiedPercent(week: WeekLoad) {
   return (week.other_percent ?? 0) + week.platform_percent
 }
 
+/** Effective weekly ceiling: reduced availability (leave) can only lower the absolute 100%. */
+export const effectiveWeekCap = (capacityPercent?: number | null): number =>
+  Math.min(100, capacityPercent ?? 100)
+
+/** The single over-limit rule behind every red cell, ring, header count and filter. */
+export function isWeekOverLimit(week: WeekLoad): boolean {
+  if (week.load_state === "over_limit") return true
+  const total =
+    week.status === "confirmed" ? occupiedPercent(week) : week.platform_percent
+  return total > effectiveWeekCap(week.capacity_percent)
+}
+
 export function weekBand(week: WeekLoad): WorkloadPublic["band"] {
+  if (isWeekOverLimit(week)) return "overloaded"
   if (week.status !== "confirmed") return "unconfirmed"
   const total = occupiedPercent(week)
-  if (total > week.capacity_percent) return "overloaded"
   return total < Math.floor(week.capacity_percent * 0.8) ? "available" : "full"
 }
 
@@ -254,8 +266,10 @@ export function weekLabel(start: string) {
 }
 
 export function weekLoadLabel(week: WeekLoad) {
-  if (week.status === "unconfirmed")
-    return i18n.t("capacity.workload.statusUnconfirmed")
-  if (week.status === "stale") return i18n.t("capacity.workload.statusStale")
+  if (!isWeekOverLimit(week)) {
+    if (week.status === "unconfirmed")
+      return i18n.t("capacity.workload.statusUnconfirmed")
+    if (week.status === "stale") return i18n.t("capacity.workload.statusStale")
+  }
   return `${formatCapacityPercent(occupiedPercent(week))} / ${formatCapacityPercent(week.capacity_percent)}`
 }

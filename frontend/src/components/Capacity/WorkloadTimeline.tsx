@@ -64,10 +64,17 @@ export function WeekHeader({
   weeks,
   current,
   targetWeek,
+  overloadCounts,
+  overloadWeek,
+  onToggleOverloadWeek,
 }: {
   weeks: WeekLoad[]
   current: string
   targetWeek?: string
+  /** Desktop header only: per-week overloaded head count, clickable to lock that week. */
+  overloadCounts?: Map<string, number>
+  overloadWeek?: string | null
+  onToggleOverloadWeek?: (week: string) => void
 }) {
   const { t } = useTranslation()
   return (
@@ -75,6 +82,8 @@ export function WeekHeader({
       {weeks.map(({ week_start }) => {
         const isCurrent = week_start === current
         const isTarget = !!targetWeek && week_start === targetWeek
+        const overloadCount = overloadCounts?.get(week_start) ?? 0
+        const isLocked = overloadWeek === week_start
         return (
           <div
             key={week_start}
@@ -91,6 +100,25 @@ export function WeekHeader({
               <span className="font-semibold">
                 {t("capacity.gantt.thisWeek")}
               </span>
+            )}
+            {onToggleOverloadWeek && (overloadCount > 0 || isLocked) && (
+              <button
+                type="button"
+                aria-pressed={isLocked}
+                aria-label={t("capacity.team.weekOverloadAria", {
+                  week: weekLabel(week_start),
+                  count: overloadCount,
+                })}
+                onClick={() => onToggleOverloadWeek(week_start)}
+                className={cn(
+                  "cursor-pointer rounded border px-1 text-[11px] font-semibold tabular-nums",
+                  isLocked
+                    ? "border-red-600 bg-red-600 text-white"
+                    : "border-red-500/40 bg-red-500/10 text-red-700 hover:bg-red-500/20 dark:text-red-300",
+                )}
+              >
+                {t("capacity.team.weekOverloadBtn", { count: overloadCount })}
+              </button>
             )}
           </div>
         )
@@ -230,7 +258,9 @@ export function Timeline({
               })}
               className={cn(
                 "m-0.5 min-w-0 cursor-pointer rounded-md border px-2 py-1.5 text-left text-xs outline-offset-2 hover:border-primary focus-visible:outline-2 focus-visible:outline-primary",
-                forecast ? forecastSurface : loadColors[band].surface,
+                forecast && band !== "overloaded"
+                  ? forecastSurface
+                  : loadColors[band].surface,
                 unavailable && unavailableStripes,
                 week.week_start === activeWeek &&
                   "ring-2 ring-primary ring-inset",
@@ -265,9 +295,11 @@ export function Timeline({
                     week.status !== "confirmed" && (week.hold_percent ?? 0) > 0
                   const ringTotal = isPreview
                     ? previewTotal
-                    : heldOnly
-                      ? week.platform_percent
-                      : confirmedTotal
+                    : band === "overloaded"
+                      ? occupiedPercent(week)
+                      : heldOnly
+                        ? week.platform_percent
+                        : confirmedTotal
                   return (
                     <WorkloadRingBadge
                       size={38}
@@ -294,7 +326,7 @@ export function Timeline({
                   )
                 })()}
               </div>
-              {week.status !== "unconfirmed" && (
+              {(week.status !== "unconfirmed" || band === "overloaded") && (
                 <span
                   className={cn(
                     "mt-0.5 block font-semibold tabular-nums",

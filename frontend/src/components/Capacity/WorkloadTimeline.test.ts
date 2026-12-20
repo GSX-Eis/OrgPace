@@ -150,3 +150,40 @@ test("WorkloadRingBadge encodes 70%, 100%, 105%, hold=20%, and unconfirmed state
     await i18n.changeLanguage(prev)
   }
 })
+
+test("NERE-2883 C5 an unconfirmed week over its leave cap renders red with the real percentage", async () => {
+  const prev = i18n.language
+  try {
+    await i18n.changeLanguage("zh-CN")
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(Timeline, {
+          row: makeWorkloadRow({
+            weeks: [
+              {
+                week_start: "2027-01-11",
+                capacity_percent: 60,
+                other_percent: null,
+                platform_percent: 70,
+                hold_percent: 0,
+                holds: [],
+                status: "unconfirmed",
+                confirmed_at: null,
+                legacy_start: false,
+                forecast_other_percent: 20,
+              },
+            ],
+          }),
+          onSelect: () => {},
+        }),
+      ),
+    )
+    equal(html.includes("70% / 60%"), true)
+    equal(html.includes("border-red-600/30"), true) // red surface beats the forecast stripes
+    equal(html.includes("border-dashed border-sky-500/50"), false)
+  } finally {
+    await i18n.changeLanguage(prev)
+  }
+})

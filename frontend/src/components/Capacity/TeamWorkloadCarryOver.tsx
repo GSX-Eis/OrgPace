@@ -24,12 +24,16 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { invalidateWorkloadMutation } from "./queries"
-import { formatCapacityPercent, formatDateOptional, weekLabel } from "./shared"
+import {
+  effectiveWeekCap,
+  formatCapacityPercent,
+  formatDateOptional,
+  weekLabel,
+} from "./shared"
 import {
   CARRY_OVER_MAX_ROWS,
   carryOverPreviewSignature,
   deriveCarryOverPreviewState,
-  effectiveWeekCap,
   INVALIDATED_CARRY_OVER_SIGNATURE,
   resolveCappedRingState,
 } from "./workloadMatrixHelpers"

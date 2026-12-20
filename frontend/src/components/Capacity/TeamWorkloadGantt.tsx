@@ -16,6 +16,7 @@ import {
   loadBandLabel,
   loadColors,
   UtilizationBadge,
+  weekLabel,
 } from "./shared"
 import {
   baseline,
@@ -131,6 +132,9 @@ export function TeamWorkloadGantt({
   onToggleEmployee,
   appliedCarryOver,
   focusWeek,
+  overloadCounts,
+  overloadWeek,
+  onToggleOverloadWeek,
   current,
   actions,
   activeEmployee,
@@ -150,6 +154,9 @@ export function TeamWorkloadGantt({
   onToggleEmployee: (employeeId: string, checked: boolean) => void
   appliedCarryOver: Map<string, { week: string; percent: number }>
   focusWeek?: string
+  overloadCounts?: Map<string, number>
+  overloadWeek?: string | null
+  onToggleOverloadWeek?: (week: string) => void
   current: string
   actions: (row: WorkloadPublic) => ReactNode
   activeEmployee?: string
@@ -206,7 +213,14 @@ export function TeamWorkloadGantt({
             "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300",
         )}
       >
-        {t("capacity.team.groupOverloadCount", { count: group.overloadCount })}
+        {overloadWeek
+          ? t("capacity.team.groupOverloadCountWeek", {
+              week: weekLabel(overloadWeek),
+              count: group.overloadCount,
+            })
+          : t("capacity.team.groupOverloadCount", {
+              count: group.overloadCount,
+            })}
       </Badge>
       <Badge
         variant="outline"
@@ -294,6 +308,9 @@ export function TeamWorkloadGantt({
                     weeks={firstWeeks}
                     current={current}
                     targetWeek={focusWeek}
+                    overloadCounts={overloadCounts}
+                    overloadWeek={overloadWeek}
+                    onToggleOverloadWeek={onToggleOverloadWeek}
                   />
                 </>
               )}

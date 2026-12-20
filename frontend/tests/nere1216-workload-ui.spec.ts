@@ -596,7 +596,7 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
       readOnlyWrites.push(`${req.method()} ${req.url()}`)
   }
   page.on("request", trackWrites)
-  for (const name of [/^W6 超负荷聚类/, /^本部门可结转/, /^全部可见分组/]) {
+  for (const name of [/^只看超负荷/, /^本部门可结转/, /^全部可见分组/]) {
     await page.getByRole("button", { name }).click()
     await expect(page.getByRole("dialog")).toHaveCount(0)
   }

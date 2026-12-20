@@ -7,8 +7,10 @@ import {
   countWeeks,
   currentMondayIso,
   isMondayIso,
+  isWeekInWindow,
   overlaps,
   parseIsoDateUtc,
+  toMondayIso,
   weekdaysIso,
   weekRange,
 } from "./dateUtils"
@@ -64,4 +66,16 @@ test("currentMondayIso, isMondayIso, weekdaysIso, and areConsecutiveWeeks", () =
   equal(areConsecutiveWeeks(["2027-01-04", "2027-01-11", "2027-01-18"]), true)
   equal(areConsecutiveWeeks(["2027-01-04", "2027-01-18"]), false)
   equal(countWeeks("2027-01-04", "2027-02-26"), 8)
+})
+
+test("NERE-2883 C10 toMondayIso snaps to Monday and rejects invalid dates; window bounds are half-open", () => {
+  equal(toMondayIso("2027-01-13"), "2027-01-11") // Wednesday
+  equal(toMondayIso("2027-01-18"), "2027-01-18") // Monday stays
+  equal(toMondayIso("2027-01-17"), "2027-01-11") // Sunday belongs to the week before
+  equal(toMondayIso("2026-02-30"), null)
+  equal(toMondayIso("not-a-date"), null)
+  equal(isWeekInWindow("2027-01-11", "2027-01-11"), true)
+  equal(isWeekInWindow("2027-01-11", "2027-03-01"), true) // 8th column
+  equal(isWeekInWindow("2027-01-11", "2027-03-08"), false) // 9th week
+  equal(isWeekInWindow("2027-01-11", "2027-01-04"), false)
 })
