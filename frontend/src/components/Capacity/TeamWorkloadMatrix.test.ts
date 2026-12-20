@@ -16,6 +16,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import i18n from "@/i18n"
 import zhCapacity from "@/i18n/locales/zh-CN/capacity.json"
 import zhCollab from "@/i18n/locales/zh-CN/collab.json"
+import { Route as CapacityRoute } from "@/routes/_layout/capacity"
 import { BorrowContextBanner } from "./BorrowContextBanner"
 import { addWeeks } from "./dateUtils"
 import { capacityKeys } from "./queries"
@@ -1113,4 +1114,49 @@ test("NERE-2751 CB1 tier follows the org regular quota and the person's cap", ()
   ] as const) {
     equal(resolveCappedRingState(total, regular, cap), expected, `${total}`)
   }
+})
+
+test("NERE-2910 CB1 capacity route validateSearch enforces 4-digit 8-week window bounds", () => {
+  const validate = CapacityRoute.options.validateSearch
+  equal(typeof validate, "function")
+  if (typeof validate !== "function") return
+  // F1: last valid 8-week start keeps snapped Monday
+  deepEqual(
+    validate({
+      tab: "team",
+      week: "9999-11-05",
+      overloadWeek: "9999-11-05",
+    }),
+    {
+      tab: "team",
+      week: "9999-11-01",
+      overloadWeek: "9999-11-01",
+    },
+  )
+  // F2: overflowing week is dropped while valid 4-digit overloadWeek stays Monday-snapped
+  deepEqual(
+    validate({
+      tab: "team",
+      week: "9999-11-08",
+      overloadWeek: "9999-11-08",
+    }),
+    {
+      tab: "team",
+      week: undefined,
+      overloadWeek: "9999-11-08",
+    },
+  )
+  // F4: lower bound keeps 0001-01-01 and drops year 0000
+  deepEqual(
+    validate({
+      tab: "team",
+      week: "0001-01-01",
+      overloadWeek: "0000-12-31",
+    }),
+    {
+      tab: "team",
+      week: "0001-01-01",
+      overloadWeek: undefined,
+    },
+  )
 })
