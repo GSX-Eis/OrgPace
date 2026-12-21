@@ -215,6 +215,12 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
   const draft = await post(`${base}/me/requests`, managerToken, {
     items: [
       { op: "add", capability_key: "delivery", statement: "合成交付陈述" },
+      {
+        op: "add",
+        capability_key: "validation",
+        statement: "合成验证陈述",
+        level: "routine",
+      },
     ],
   })
   const submitted = await post(
@@ -230,6 +236,7 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
         decision: "rejected",
         reason: "请补充依据",
       },
+      { item_id: draft.items[1].id, decision: "approved" },
     ],
   })
   const seeded = await post(
