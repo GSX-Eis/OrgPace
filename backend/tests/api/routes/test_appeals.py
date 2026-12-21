@@ -505,6 +505,9 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
             OrgMembership.org_id == owner.org_id, OrgMembership.user_id == admin.user_id
         )
     ).one()
+    foreign_emp_appeal.status = AppealStatus.UPHELD
+    db.add(foreign_emp_appeal)
+    db.flush()
     admin_emp_id = demo[1]["E12"].id
     admin_appeal = ReviewAppeal(
         org_id=owner.org_id,
