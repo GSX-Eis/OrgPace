@@ -1006,7 +1006,7 @@ for (const viewport of [desktop, tablet]) {
         actingBanner,
       )
       await expect(drawer.getByTestId("acting-for-banner")).toContainText(
-        "来自只读 GET /me/review-delegations",
+        "来自只读代理关系，决策记入审计日志。",
       )
       await closeDrawer(page, drawer)
 
