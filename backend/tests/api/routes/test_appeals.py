@@ -415,7 +415,7 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
         principal=other_owner,
         items=[
             {
-                "op": "create",
+                "op": "add",
                 "capability_key": "backend_api",
                 "level": "routine",
                 "statement": "他人合成判断",
