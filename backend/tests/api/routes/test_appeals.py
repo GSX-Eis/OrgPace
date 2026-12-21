@@ -406,11 +406,13 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
         values(request, ItemDecision.REJECTED),
     )
     db.commit()
-    other_emp = demo[1]["E03"]
-    other_owner, other_req = pending(
+    other_owner = actor(db, owner.org_id, "employee.algorithm@demo.example.com")
+    other_emp_id = other_owner.employee_id
+    assert other_emp_id is not None and other_emp_id != owner.employee_id
+    _, other_req = pending(
         db,
         demo,
-        employee_code="E03",
+        principal=other_owner,
         items=[
             {
                 "op": "create",
@@ -465,7 +467,7 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
         org_id=other_owner.org_id,
         request_id=other_req.id,
         item_id=other_req.items[0].id,
-        employee_id=other_emp.id,
+        employee_id=other_emp_id,
         reason="他人进行中的申诉",
         status=AppealStatus.OPEN,
         created_at=now,
@@ -507,14 +509,14 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
         org_id=owner.org_id,
         request_id=other_req.id,
         item_id=other_req.items[0].id,
-        employee_id=other_emp.id,
+        employee_id=other_emp_id,
         reason="管理员本人申诉",
         status=AppealStatus.OPEN,
     )
     db.add(admin_appeal)
     prev_emp_id, admin_membership.employee_id = (
         admin_membership.employee_id,
-        other_emp.id,
+        other_emp_id,
     )
     db.add(admin_membership)
     db.commit()
