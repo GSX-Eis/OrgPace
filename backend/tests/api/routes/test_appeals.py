@@ -422,8 +422,9 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
             }
         ],
     )
+    admin = actor(db, owner.org_id, "admin@demo.example.com")
     service.decide(
-        reviewer,
+        admin,
         db,
         other_req.id,
         other_req.revision,
@@ -499,7 +500,6 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
     assert appeal.list_my_appeals(replace(owner, employee_id=None), db) == []
     assert client.get(base, headers=emp_headers).status_code == 403
 
-    admin = actor(db, owner.org_id, "admin@demo.example.com")
     admin_membership = db.exec(
         select(OrgMembership).where(
             OrgMembership.org_id == owner.org_id, OrgMembership.user_id == admin.user_id
