@@ -153,7 +153,7 @@ for (const username of ["manager.platform", "employee.platform"]) {
     const adminRequests: string[] = []
     page.on("request", (request) => {
       if (
-        /\/(accounts|role-grants|external-identities|appeals)([/?]|$)/.test(
+        /\/(accounts|role-grants|external-identities|appeals(?!\/mine(?:\?|$)))([/?]|$)/.test(
           request.url(),
         )
       )
