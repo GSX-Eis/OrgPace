@@ -235,8 +235,17 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
       isPending, isError, isSuccess: !isPending && !isError, refetch: async () => {},
     })
     const queries = { profile: [query(false, false)], workload: [query(false, false)], collab: [query(false, false)], appeal: [query(false, false)] }
+    let myAppeals = []
     mock.module("@/hooks/usePendingApprovals", () => ({
-      useApprovalWorkbench: () => ({ rows, counts: summarizeRows(rows), delegates: [], queries }),
+      useApprovalWorkbench: () => ({
+        rows,
+        counts: summarizeRows(rows),
+        delegates: [],
+        queries,
+        myAppeals,
+        myOpenAppealsCount: myAppeals.filter((a) => a.status === "open").length,
+        isOrgAdmin: roles.includes("org_admin"),
+      }),
     }))
     const i18n = (await import("./src/i18n/index.ts")).default
     await i18n.changeLanguage("zh-CN")
@@ -251,7 +260,7 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
 
     const html = page()
     for (const text of ["全部待审批", "待员工确认", "申诉复核", "代理待办", "批量", "事项与对象", "影响摘要与风控", "权限与代理", "等待时长", "操作",
-      "含 1 项低风险可安全批量", "SelfApprovalForbidden", "查看只读", "已锁定", "逐条审阅", "请求方项目"])
+      "含 1 项低风险可安全批量", "本人不可自审", "查看只读", "已锁定", "逐条审阅", "请求方项目"])
       equal(html.includes(text), true, text)
     // 6 rows: only the server-eligible, feedback-free profile has an enabled checkbox.
     equal(boxes(html).length, 6)
@@ -270,13 +279,18 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     equal(appeals.includes("查看只读"), true)
     equal(appeals.includes("负荷员工"), false)
 
-    // Only org admins may enter the appeals queue; others get an explicit notice and no row.
+    // Non-admins see their own read-only appeals panel instead of the old admin-only dead end.
     for (const other of [["dept_manager"], []]) {
       roles = other
-      const denied = page()
-      equal(denied.includes('data-testid="appeals-admin-only"'), true)
-      equal(denied.includes("本人申诉"), false)
-      equal(boxes(denied).length, 0)
+      myAppeals = []
+      const emptyOwn = page()
+      equal(emptyOwn.includes('data-testid="appeals-admin-only"'), false)
+      equal(emptyOwn.includes('data-testid="my-appeals-panel"'), true)
+      equal(emptyOwn.includes('data-testid="my-appeals-self-lock-notice"'), true)
+      equal(emptyOwn.includes('data-testid="my-appeals-empty"'), true)
+      equal(emptyOwn.includes("我发起的申诉"), true)
+      equal(emptyOwn.includes("本人申诉"), false)
+      equal(boxes(emptyOwn).length, 0)
     }
     roles = ["org_admin"]
     equal(page().includes("appeals-admin-only"), false)
@@ -394,16 +408,17 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
       return [...calls].sort()
     }
     const employee = await run([], false)
-    deepEqual(employee, ["collab.listCollabPatches"])
+    deepEqual(employee, ["appeals.listMyAppeals", "collab.listCollabPatches"])
     const manager = await run(["dept_manager"], true)
-    deepEqual(manager, ["capacity.listWorkloadRequests", "collab.listCollabPatches", "delegations.delegationsReadDelegations"])
+    deepEqual(manager, ["appeals.listMyAppeals", "capacity.listWorkloadRequests", "collab.listCollabPatches", "delegations.delegationsReadDelegations"])
     const admin = await run(["org_admin"], true)
     equal(admin.includes("appeals.listDisputes"), true)
+    equal(admin.includes("appeals.listMyAppeals"), false)
     equal(admin.some((c) => /create|delete|revoke/i.test(c)), false)
     // Planning and load off: the server 404s collaboration, so it is neither asked nor aggregated.
     capacity.enabled = false
     const off = await run(["dept_manager"], true)
-    deepEqual(off, ["delegations.delegationsReadDelegations"])
+    deepEqual(off, ["appeals.listMyAppeals", "delegations.delegationsReadDelegations"])
     const result = useApprovalWorkbench()
     equal(seen.some((o) => o.queryKey[0] === "collab" && o.enabled), false)
     equal(Object.values(result.queries).flat().some((q) => q.isError || q.isPending), false)
@@ -540,7 +555,8 @@ for (const [status, copy] of [[403, "你没有审批该申请的权限"], [404, 
 query = failed(403); equal(page().includes("可能已被处理"), true);
 query = failed(500); equal(page().includes("可能已被处理"), false);
 query = failed(403, { "x-error-code": "self_approval_forbidden" }); h = page();
-equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true);
+equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("不能审批本人的请求"), true);
+equal(h.includes("SelfApprovalForbidden"), false);
 equal(back(h), true); equal(h.includes("重试"), false); equal(h.includes("border-destructive/50"), true);
 forceStalled = true;
 let attempts = 0; cache = new QueryClient();

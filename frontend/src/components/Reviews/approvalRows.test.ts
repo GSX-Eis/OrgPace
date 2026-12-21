@@ -266,7 +266,7 @@ test("NERE-2782: batch confirm stays disabled until the exact list is ticked, an
   for (const text of [
     "已选 2 项低风险能力画像",
     "已自动排除 4 项高风险",
-    "汇报线自动代理 · 代表 张明（actingFor）· 记入审计日志",
+    "汇报线自动代理 · 代表 张明 · 记入审计日志",
     "我已逐条核对以上 2 项低风险变更清单",
     "24 小时内可在审计日志一键撤回",
     "确认安全批量通过 (2)",

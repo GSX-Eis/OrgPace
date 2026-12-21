@@ -104,6 +104,23 @@ def profile_items(
         for k, c in by_key.items()
         if k not in active_keys
     ]
+    missing_disputed_keys = (disputed_keys or set()) - active_keys - by_key.keys()
+    if missing_disputed_keys:
+        seen_disputed: set[str] = set()
+        for cap in session.exec(
+            select(CapabilityDefinition)
+            .where(
+                CapabilityDefinition.org_id == principal.org_id,
+                col(CapabilityDefinition.key).in_(missing_disputed_keys),
+            )
+            .order_by(
+                col(CapabilityDefinition.created_at).desc(),
+                col(CapabilityDefinition.id).desc(),
+            )
+        ).all():
+            if cap.key not in seen_disputed:
+                seen_disputed.add(cap.key)
+                removed.append(cap)
     months = stale_after_months
     if months is None:
         months = session.exec(

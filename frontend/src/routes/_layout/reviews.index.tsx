@@ -16,6 +16,7 @@ import {
   parseApprovalFilter,
   SAFE_BATCH_MAX,
 } from "@/components/Reviews/approvalRows"
+import { MyAppealsPanel } from "@/components/Reviews/MyAppealsPanel"
 import { SafeBatchBar } from "@/components/Reviews/SafeBatchBar"
 import { useOrg } from "@/hooks/useOrg"
 import { useApprovalWorkbench } from "@/hooks/usePendingApprovals"
@@ -62,7 +63,8 @@ function ReviewsPage() {
   const relevant = SOURCES[type].flatMap((kind) => queue.queries[kind])
   const loading = relevant.some((q) => q.isPending)
   const failed = relevant.some((q) => q.isError)
-  const adminOnly = type === "appeals" && !roles.includes("org_admin")
+  const isOrgAdmin = roles.includes("org_admin")
+  const showMyAppeals = type === "appeals" && !isOrgAdmin
   const open = queue.rows.find((r) => r.key === openKey) ?? null
   const toggle = (key: string) =>
     setSelected((prev) => {
@@ -77,8 +79,10 @@ function ReviewsPage() {
         counts={queue.counts}
         bucket={type}
         delegates={queue.delegates}
+        isOrgAdmin={isOrgAdmin}
+        myOpenAppealsCount={queue.myOpenAppealsCount}
       />
-      {failed && !adminOnly && (
+      {failed && (
         <ProfileError
           retry={() =>
             relevant.forEach((q) => {
@@ -87,14 +91,14 @@ function ReviewsPage() {
           }
         />
       )}
-      {adminOnly ? (
-        <p
-          role="status"
-          data-testid="appeals-admin-only"
-          className="rounded-lg border border-surface-border bg-surface p-3 text-sm text-muted-foreground"
-        >
-          {t("reviews.list.appealsAdminOnly")}
-        </p>
+      {showMyAppeals ? (
+        loading && !queue.myAppeals.length ? (
+          <ProfileLoading />
+        ) : (
+          (queue.myAppeals.length > 0 || !failed) && (
+            <MyAppealsPanel appeals={queue.myAppeals} />
+          )
+        )
       ) : loading && !visible.length ? (
         <ProfileLoading />
       ) : (
@@ -112,13 +116,13 @@ function ReviewsPage() {
         orgId={org.id}
         rows={batch}
         excluded={visible.filter((r) => !r.safeBatchEligible).length}
-        isOrgAdmin={roles.includes("org_admin")}
+        isOrgAdmin={isOrgAdmin}
         onDone={() => setSelected(new Set())}
       />
       <ApprovalRowDrawer
         row={open}
         orgId={org.id}
-        revocable={roles.includes("org_admin") ? "admin" : "request"}
+        revocable={isOrgAdmin ? "admin" : "request"}
         onClose={() => setOpenKey(null)}
         onDecided={() => setOpenKey(null)}
       />

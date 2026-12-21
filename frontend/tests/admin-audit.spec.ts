@@ -307,7 +307,7 @@ test("NERE-2820: an audit event decided by delegation shows the acting-for badge
   const rows = page.getByRole("row")
   await rows.nth(1).click()
   await expect(page.getByTestId("audit-acting-for")).toHaveText(
-    "汇报线自动代理 · 代表 张明（actingFor）",
+    "汇报线自动代理 · 代表 张明",
   )
   await page.keyboard.press("Escape")
   await rows.nth(2).click()
@@ -315,7 +315,7 @@ test("NERE-2820: an audit event decided by delegation shows the acting-for badge
   await page.keyboard.press("Escape")
   await rows.nth(3).click()
   await expect(page.getByTestId("audit-acting-for")).toHaveText([
-    "汇报线自动代理 · 代表 张明（actingFor）",
-    "汇报线自动代理 · 代表 王芳（actingFor）",
+    "汇报线自动代理 · 代表 张明",
+    "汇报线自动代理 · 代表 王芳",
   ])
 })

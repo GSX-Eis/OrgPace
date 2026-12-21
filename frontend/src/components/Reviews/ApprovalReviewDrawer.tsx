@@ -171,9 +171,7 @@ export function DrawerBody({
           data-testid="self-approval-forbidden"
           className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive"
         >
-          <p className="font-semibold">
-            {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
-          </p>
+          <p className="font-semibold">{t("reviews.gate.selfTitle")}</p>
           <p>{ownNotice ?? t("reviews.gate.selfBody")}</p>
         </div>
       )}

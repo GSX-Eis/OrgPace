@@ -35,15 +35,46 @@ const tagTone = (key: ApprovalBucket) =>
       ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
       : "bg-primary/10 text-primary"
 
+function cardCopy(
+  key: ApprovalBucket,
+  counts: ReturnType<typeof summarizeRows>,
+  t: TFunction,
+  isOrgAdmin: boolean,
+  myOpenAppealsCount: number,
+) {
+  if (key === "appeals" && !isOrgAdmin) {
+    return {
+      title: t("reviews.workbench.cards.myAppeals.title"),
+      tag: t("reviews.workbench.cards.myAppeals.tag"),
+      value: myOpenAppealsCount,
+      sub: t(
+        myOpenAppealsCount > 0
+          ? "reviews.workbench.cards.myAppeals.subOpen"
+          : "reviews.workbench.cards.myAppeals.subEmpty",
+      ),
+    }
+  }
+  return {
+    title: t(`reviews.workbench.cards.${key}.title`),
+    tag: t(`reviews.workbench.cards.${key}.tag`, { count: counts.decidable }),
+    value: counts[key],
+    sub: t(`reviews.workbench.cards.${key}.sub`, { count: counts.safe }),
+  }
+}
+
 /** Four read-only filter cards. Switching a filter never asks for confirmation. */
 export function ApprovalSummaryCards({
   counts,
   bucket,
   delegates,
+  isOrgAdmin = true,
+  myOpenAppealsCount = 0,
 }: {
   counts: ReturnType<typeof summarizeRows>
   bucket: ApprovalFilter
   delegates: readonly AutoDelegatePublic[]
+  isOrgAdmin?: boolean
+  myOpenAppealsCount?: number
 }) {
   const { t } = useTranslation()
   return (
@@ -52,43 +83,42 @@ export function ApprovalSummaryCards({
         aria-label={t("reviews.list.filterNavAria")}
         className="grid grid-cols-2 gap-2 lg:grid-cols-4"
       >
-        {CARDS.map((key) => (
-          <Link
-            key={key}
-            to="/reviews"
-            search={{ type: key === "all" ? undefined : key }}
-            activeOptions={{
-              exact: true,
-              includeSearch: true,
-              explicitUndefined: true,
-            }}
-            aria-current={bucket === key ? "page" : undefined}
-            data-testid={`summary-card-${key}`}
-            className="min-w-0 rounded-lg border border-surface-border bg-surface p-3 text-sm hover:bg-muted aria-[current=page]:border-primary aria-[current=page]:ring-1 aria-[current=page]:ring-primary"
-          >
-            <span className="flex flex-wrap items-center justify-between gap-1">
-              <span className="font-medium wrap-anywhere">
-                {t(`reviews.workbench.cards.${key}.title`)}
+        {CARDS.map((key) => {
+          const card = cardCopy(key, counts, t, isOrgAdmin, myOpenAppealsCount)
+          return (
+            <Link
+              key={key}
+              to="/reviews"
+              search={{ type: key === "all" ? undefined : key }}
+              activeOptions={{
+                exact: true,
+                includeSearch: true,
+                explicitUndefined: true,
+              }}
+              aria-current={bucket === key ? "page" : undefined}
+              data-testid={`summary-card-${key}`}
+              className="min-w-0 rounded-lg border border-surface-border bg-surface p-3 text-sm hover:bg-muted aria-[current=page]:border-primary aria-[current=page]:ring-1 aria-[current=page]:ring-primary"
+            >
+              <span className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-medium wrap-anywhere">{card.title}</span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-xs font-medium wrap-anywhere",
+                    tagTone(key),
+                  )}
+                >
+                  {card.tag}
+                </span>
               </span>
-              <span
-                className={cn(
-                  "rounded-full px-2 py-0.5 text-xs font-medium wrap-anywhere",
-                  tagTone(key),
-                )}
-              >
-                {t(`reviews.workbench.cards.${key}.tag`, {
-                  count: counts.decidable,
-                })}
+              <span className="block text-2xl font-semibold tabular-nums">
+                {card.value}
               </span>
-            </span>
-            <span className="block text-2xl font-semibold tabular-nums">
-              {counts[key]}
-            </span>
-            <span className="block text-xs text-muted-foreground wrap-anywhere">
-              {t(`reviews.workbench.cards.${key}.sub`, { count: counts.safe })}
-            </span>
-          </Link>
-        ))}
+              <span className="block text-xs text-muted-foreground wrap-anywhere">
+                {card.sub}
+              </span>
+            </Link>
+          )
+        })}
       </nav>
       {bucket === "delegated" && delegates.length > 0 && (
         <p

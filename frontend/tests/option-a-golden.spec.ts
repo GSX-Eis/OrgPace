@@ -197,9 +197,10 @@ test("employee: employee-list bookmarks land once on /employees with the migrati
     "aria-current",
     "page",
   )
-  await expect(page.getByTestId("appeals-admin-only")).toContainText(
-    "申诉复核仅企业管理员可处理",
+  await expect(page.getByTestId("my-appeals-self-lock-notice")).toContainText(
+    "你不能审批自己发起的申诉，系统已自动交给企业管理员处理",
   )
+  await expect(page.getByTestId("my-appeals-empty")).toBeVisible()
   await expect(page.getByRole("table")).toHaveCount(0)
   expect(navigations).not.toContain("/")
   for (const [old, target] of [

@@ -385,3 +385,204 @@ def test_appeal_migration_roundtrip(migration_engine: Engine) -> None:
             for i in inspector.get_indexes("review_appeal")
             if i["name"] == "uq_open_appeal_item"
         )["unique"]
+
+
+def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
+    db: Session, demo: tuple, client: TestClient
+) -> None:
+    """NERE-3003 SF-1..SF-4: /appeals/mine isolation, ordering, routing and self-lock."""
+    from datetime import UTC, datetime
+
+    from app.domains.org.models import OrgMembership
+    from app.domains.review.models import AppealStatus
+
+    owner, request = pending(db, demo)
+    reviewer = manager(db, demo)
+    service.decide(
+        reviewer,
+        db,
+        request.id,
+        request.revision,
+        values(request, ItemDecision.REJECTED),
+    )
+    db.commit()
+    other_emp = demo[1]["E03"]
+    other_owner, other_req = pending(
+        db,
+        demo,
+        employee_code="E03",
+        items=[
+            {
+                "op": "create",
+                "capability_key": "backend_api",
+                "level": "routine",
+                "statement": "他人合成判断",
+            }
+        ],
+    )
+    service.decide(
+        reviewer,
+        db,
+        other_req.id,
+        other_req.revision,
+        values(other_req, ItemDecision.REJECTED),
+    )
+    db.commit()
+
+    now = datetime.now(UTC)
+    own_upheld = ReviewAppeal(
+        org_id=owner.org_id,
+        request_id=request.id,
+        item_id=request.items[0].id,
+        employee_id=owner.employee_id,
+        reason="已维持的历史申诉",
+        status=AppealStatus.UPHELD,
+        created_at=now - timedelta(days=3),
+        resolved_at=now - timedelta(days=2),
+        resolution_note="证据仍不足",
+    )
+    own_reopened = ReviewAppeal(
+        org_id=owner.org_id,
+        request_id=request.id,
+        item_id=request.items[0].id,
+        employee_id=owner.employee_id,
+        reason="已支持的历史申诉",
+        status=AppealStatus.REOPENED,
+        created_at=now - timedelta(days=1),
+        resolved_at=now - timedelta(hours=12),
+        resolution_note="允许补充重提",
+    )
+    own_open = ReviewAppeal(
+        org_id=owner.org_id,
+        request_id=request.id,
+        item_id=request.items[0].id,
+        employee_id=owner.employee_id,
+        reason="进行中的本人申诉",
+        status=AppealStatus.OPEN,
+        created_at=now - timedelta(days=2),
+    )
+    foreign_emp_appeal = ReviewAppeal(
+        org_id=other_owner.org_id,
+        request_id=other_req.id,
+        item_id=other_req.items[0].id,
+        employee_id=other_emp.id,
+        reason="他人进行中的申诉",
+        status=AppealStatus.OPEN,
+        created_at=now,
+    )
+    db.add_all([own_upheld, own_reopened, own_open, foreign_emp_appeal])
+    db.commit()
+    for r in (own_upheld, own_reopened, own_open, foreign_emp_appeal):
+        db.refresh(r)
+
+    base, emp_headers = f"/api/v1/orgs/{owner.org_id}/appeals", demo[2]["employee"]
+    res = client.get(f"{base}/mine", headers=emp_headers)
+    assert res.status_code == 200
+    payload = res.json()
+    assert [row["id"] for row in payload] == [
+        str(own_open.id),
+        str(own_reopened.id),
+        str(own_upheld.id),
+    ]
+    assert payload[0]["capability_name"] and payload[0]["reason"] == "进行中的本人申诉"
+    assert (
+        payload[1]["resolution_note"] == "允许补充重提"
+        and payload[1]["resolved_at"] is not None
+    )
+    assert str(foreign_emp_appeal.id) not in {row["id"] for row in payload}
+    assert client.get(f"{base}/{own_open.id}", headers=emp_headers).status_code == 200
+    assert client.get(
+        f"/api/v1/orgs/{uuid4()}/appeals/mine", headers=emp_headers
+    ).status_code in (403, 404)
+    assert appeal.list_my_appeals(replace(owner, employee_id=None), db) == []
+    assert client.get(base, headers=emp_headers).status_code == 403
+
+    admin = actor(db, owner.org_id, "admin@demo.example.com")
+    admin_membership = db.exec(
+        select(OrgMembership).where(
+            OrgMembership.org_id == owner.org_id, OrgMembership.user_id == admin.user_id
+        )
+    ).one()
+    admin_appeal = ReviewAppeal(
+        org_id=owner.org_id,
+        request_id=other_req.id,
+        item_id=other_req.items[0].id,
+        employee_id=other_emp.id,
+        reason="管理员本人申诉",
+        status=AppealStatus.OPEN,
+    )
+    db.add(admin_appeal)
+    prev_emp_id, admin_membership.employee_id = (
+        admin_membership.employee_id,
+        other_emp.id,
+    )
+    db.add(admin_membership)
+    db.commit()
+    try:
+        self_resolve = client.post(
+            f"{base}/{admin_appeal.id}/resolve",
+            headers=demo[2]["admin"],
+            json={"status": "upheld", "reason": "尝试自审"},
+        )
+        assert self_resolve.status_code == 403
+        assert self_resolve.headers.get("X-Error-Code") == "self_approval_forbidden"
+        db.refresh(admin_appeal)
+        assert admin_appeal.status == AppealStatus.OPEN
+    finally:
+        admin_membership.employee_id = prev_emp_id
+        db.add(admin_membership)
+        db.commit()
+
+
+def test_profile_disputed_count_includes_retired_unclaimed_capability_nere3003(
+    db: Session, demo: tuple
+) -> None:
+    """NERE-3003 SF-5: retired capability with open appeal and no claim counts as disputed."""
+    from app.domains.capability.models import (
+        CapabilityDefinition,
+        CapabilitySchemaVersion,
+        SchemaStatus,
+    )
+    from app.domains.profile.service import read_profile
+    from app.domains.review.models import AppealStatus
+
+    owner, request = pending(db, demo)
+    service.decide(
+        manager(db, demo),
+        db,
+        request.id,
+        request.revision,
+        values(request, ItemDecision.REJECTED),
+    )
+    db.commit()
+    retired_schema = CapabilitySchemaVersion(
+        org_id=owner.org_id, version=999, status=SchemaStatus.RETIRED
+    )
+    db.add(retired_schema)
+    db.flush()
+    retired_cap = CapabilityDefinition(
+        org_id=owner.org_id,
+        schema_version_id=retired_schema.id,
+        key="retired_unclaimed_cap",
+        name="已下线能力",
+    )
+    db.add(retired_cap)
+    db.flush()
+    changed = db.get(ChangeItem, request.items[0].id)
+    assert changed is not None
+    changed.capability_definition_id = retired_cap.id
+    db.add(changed)
+    appeal_row = _seed_legacy_appeal(
+        db, owner, request.id, request.items[0].id, "下线能力申诉"
+    )
+    view = read_profile(db, owner, owner.employee_id)
+    hit = next(i for i in view.items if i.capability.key == "retired_unclaimed_cap")
+    assert (
+        view.counts.disputed >= 1 and hit.status == "disputed" and hit.retired is True
+    )
+    appeal_row.status = AppealStatus.UPHELD
+    db.add(appeal_row)
+    db.commit()
+    after = read_profile(db, owner, owner.employee_id)
+    assert after.counts.disputed == 0
+    assert not any(i.capability.key == "retired_unclaimed_cap" for i in after.items)

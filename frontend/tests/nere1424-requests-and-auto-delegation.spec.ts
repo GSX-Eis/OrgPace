@@ -624,7 +624,7 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
   await expect(queueRow(page, "profile", resubmitted!.id)).toBeVisible()
   await openProfileReview(page, pendingReq.id)
   await expect(
-    page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
+    page.getByText("汇报线自动代理 · 代表 王经理", {
       exact: true,
     }),
   ).toBeVisible()
@@ -633,7 +633,7 @@ test("NERE-1424：紧凑卡片与红色被拒重提 + 组织架构多级上级�
   await expect(queueRow(page, "profile", pendingReq.id)).toBeVisible()
   await openProfileReview(page, pendingReq.id)
   await expect(
-    page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
+    page.getByText("汇报线自动代理 · 代表 王经理", {
       exact: true,
     }),
   ).toBeVisible()
@@ -995,7 +995,7 @@ test("NERE-1434 D-087：临时代审上级仅可见本单送审能力证据关�
   // 1. Pure reporting-line delegate (S01) sees only req1's capability in req1 drawer, and only req3's in req3 drawer.
   await enter(supToken, `/reviews/${req1.id}`)
   await expect(
-    page.getByText("汇报线自动代理 · 代表 王经理（actingFor）", {
+    page.getByText("汇报线自动代理 · 代表 王经理", {
       exact: true,
     }),
   ).toBeVisible()

@@ -139,7 +139,8 @@ patches[0].load_impact = atLoad(60);
 equal(all(render(), "ConfirmApproveCheck")[0].props.checked, false); equal(btn("同意").props.disabled, true);
 tickAll(); equal(btn("同意").props.disabled, false);
 const delegated = renderToStaticMarkup((gate({ acting_for_name: "王总" }), render()));
-for (const s of ["acting-for-badge", "汇报线自动代理 · 代表 王总（actingFor）", "全员签核生效后不可一键撤回", "审计日志"]) equal(delegated.includes(s), true, s);
+for (const s of ["acting-for-badge", "汇报线自动代理 · 代表 王总", "全员签核生效后不可一键撤回", "审计日志"]) equal(delegated.includes(s), true, s);
+equal(delegated.includes("actingFor"), false);
 for (const s of ["24 小时内可在", "一键撤回并恢复"]) equal(delegated.includes(s), false, s);
 equal(renderToStaticMarkup((gate({}), render())).includes("acting-for-badge"), false);
 process.exit(0);`

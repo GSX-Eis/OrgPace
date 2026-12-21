@@ -79,8 +79,8 @@
     "selfBody": "Your own request or appeal must be handled by your reporting-line manager. You can only view it; approve and reject are locked.",
     "forbiddenError": "You do not have permission to review this request",
     "notFoundError": "This request does not exist or has been withdrawn",
-    "actingBanner": "Reporting-line delegation · acting for {{name}} (actingFor)",
-    "actingSource": "From read-only GET /me/review-delegations. The decision is recorded in the audit log.",
+    "actingBanner": "Reporting-line delegation · acting for {{name}}",
+    "actingSource": "From read-only delegation settings. The decision is recorded in the audit log.",
     "lockOverCap": "Approval would push load above 100%, which is the no-go zone, so it cannot be approved.",
     "lockGoalOwner": "An affected project is missing its goal owner's approval, so it cannot be approved.",
     "lockHardCap": "Approval would push load above the organization's configured load cap, so it cannot be approved.",
@@ -110,17 +110,23 @@
       },
       "self_consent": {
         "title": "Awaiting employee",
-        "tag": "self_consent",
+        "tag": "Employee confirmation",
         "sub": "Separate from manager approval"
       },
       "appeals": {
         "title": "Appeal review",
-        "tag": "Own appeals locked",
-        "sub": "SelfApprovalForbidden"
+        "tag": "No self-approval",
+        "sub": "Org admin review only"
+      },
+      "myAppeals": {
+        "title": "My appeals",
+        "tag": "No self-approval",
+        "subOpen": "Waiting for org admin",
+        "subEmpty": "Handled by org admin"
       },
       "delegated": {
         "title": "Delegated to you",
-        "tag": "actingFor",
+        "tag": "Auto-delegated",
         "sub": "Automatic reporting-line delegation (no manual entry)"
       }
     },
@@ -143,12 +149,12 @@
       "collab": "Cross-department loan · no batch",
       "critical": "Critical path lock · no batch",
       "appeal": "Appeal review · no batch",
-      "ownAppeal": "SelfApprovalForbidden"
+      "ownAppeal": "No self-approval"
     },
     "riskSub": {
       "safe": "No employee feedback · load unchanged",
       "feedback": "Check the added evidence, then decide one by one",
-      "ownAppeal": "ownAppealNotice: you cannot review your own appeal",
+      "ownAppeal": "You cannot review your own appeal; another org admin must handle it",
       "critical": "Displaced: {{projects}}"
     },
     "role": {
@@ -181,7 +187,7 @@
       "title": "Restricted batch approval · {{count}} low-risk profiles selected",
       "excluded": "{{count}} high-risk items excluded (loan, rush, critical path, own appeal, feedback)",
       "line": "{{name}} ({{dept}}): {{change}}",
-      "acting": "Reporting-line delegation · acting for {{name}} (actingFor) · logged for audit",
+      "acting": "Reporting-line delegation · acting for {{name}} · logged for audit",
       "confirmAdmin": "I checked each of these {{count}} low-risk changes. I know they can be revoked in the audit log within 24 hours.",
       "confirmRequest": "I checked each of these {{count}} low-risk changes. I know I can ask an org admin to revoke them in the audit log within 24 hours.",
       "sameEmployee": "Only 1 item per employee per safe batch, so each stays revocable for 24 hours",
@@ -197,5 +203,19 @@
     "itemRejected": "{{name}} (rejected)",
     "workloadSubject": "{{name}} · requested load {{percent}}",
     "returnedNote": "Rejected items were sent back; the requester can revise and resubmit."
+  },
+  "myAppeals": {
+    "selfLockNotice": "You cannot approve your own appeal. It has been automatically routed to an organization administrator.",
+    "empty": "You have no active appeals.",
+    "status": {
+      "open": "Waiting for org admin",
+      "reopened": "Supported (resubmission allowed)",
+      "upheld": "Original decision upheld"
+    },
+    "submittedAt": "Submitted: {{time}}",
+    "resolvedAt": "Resolved: {{time}}",
+    "resolutionNote": "Resolution: {{note}}",
+    "profileSummary": "My appeals ({{count}} waiting for org admin)",
+    "viewProgress": "View appeal progress"
   }
 }

@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -35,6 +36,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useOrg } from "@/hooks/useOrg"
+import { useMyAppeals } from "@/hooks/usePendingApprovals"
 
 export function EmployeeDetailTabs({
   employee: summary,
@@ -50,10 +52,11 @@ export function EmployeeDetailTabs({
   evidence: ReactNode
 }) {
   const { t } = useTranslation()
-  const { org, roles } = useOrg()
+  const { org, roles, employeeId: ownEmployeeId } = useOrg()
   const orgId = org!.id
   const employeeId = summary.id
   const isAdmin = roles.includes("org_admin")
+  const isOwnProfile = !isAdmin && ownEmployeeId === employeeId
   const client = useQueryClient()
   const [resetPassword, setResetPassword] = useState(false)
   const person = useQuery({
@@ -97,6 +100,9 @@ export function EmployeeDetailTabs({
   const options = departmentOptions(departments.data?.data ?? [])
   const disputes = useDisputes(isAdmin ? orgId : undefined, employeeId)
   const pendingDisputes = disputes.data?.length ?? 0
+  const myAppeals = useMyAppeals(orgId, isOwnProfile)
+  const myAppealsList = myAppeals.data ?? []
+  const myOpenAppeals = myAppealsList.filter((a) => a.status === "open")
   const showAppeals = tab === "appeals"
   const selected =
     tab === "account" || tab === "fields" || tab === "identities"
@@ -223,6 +229,55 @@ export function EmployeeDetailTabs({
           </summary>
           <div className="border-t border-amber-500/40 bg-background p-4">
             <Disputes orgId={orgId} employeeId={employeeId} />
+          </div>
+        </details>
+      )}
+      {isOwnProfile && (myOpenAppeals.length > 0 || showAppeals) && (
+        <details
+          key={String(showAppeals)}
+          open={showAppeals || myOpenAppeals.length > 0}
+          data-testid="own-profile-appeals-panel"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10"
+        >
+          <summary className="cursor-pointer px-4 py-3 font-medium">
+            {t("reviews.myAppeals.profileSummary", {
+              count: myOpenAppeals.length,
+            })}
+          </summary>
+          <div className="space-y-3 border-t border-amber-500/40 bg-background p-4 text-sm">
+            <p className="text-amber-900 dark:text-amber-200">
+              {t("reviews.myAppeals.selfLockNotice")}
+            </p>
+            {myOpenAppeals.length > 0 ? (
+              <ul className="space-y-2">
+                {myOpenAppeals.map((appeal) => (
+                  <li
+                    key={appeal.id}
+                    className="rounded-md border border-surface-border p-3"
+                  >
+                    <p className="font-medium">
+                      {appeal.capability_name ??
+                        t("reviews.workbench.kind.appeal")}{" "}
+                      · {t(`reviews.myAppeals.status.${appeal.status}`)}
+                    </p>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                      {appeal.reason}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted-foreground">
+                {t("reviews.myAppeals.empty")}
+              </p>
+            )}
+            <Link
+              to="/reviews"
+              search={{ type: "appeals" }}
+              className="inline-block text-primary underline"
+            >
+              {t("reviews.myAppeals.viewProgress")}
+            </Link>
           </div>
         </details>
       )}

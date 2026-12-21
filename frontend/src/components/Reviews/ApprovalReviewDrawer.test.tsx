@@ -94,11 +94,13 @@ test("NERE-2781: drawer redacts cross-department details and shows the dual-sign
 
 test("NERE-2781: own request and delegation banners", () => {
   const own = render({ ownRequest: true, actingForName: "王经理" })
-  equal(own.includes("SelfApprovalForbidden"), true)
+  equal(own.includes("不能审批本人的请求"), true)
+  equal(own.includes("SelfApprovalForbidden"), false)
   equal(disabled(own, "drawer-approve-btn"), true)
   equal(disabled(own, "drawer-reject-toggle"), true)
   const acting = render({ actingForName: "王经理" })
-  equal(acting.includes("汇报线自动代理 · 代表 王经理（actingFor）"), true)
+  equal(acting.includes("汇报线自动代理 · 代表 王经理"), true)
+  equal(acting.includes("actingFor"), false)
   equal(disabled(acting, "drawer-reject-toggle"), false)
 })
 
@@ -120,7 +122,8 @@ test("NERE-2789: redacted drawer hides children and names the exact lock when it
   })
   equal(html.includes("SecretDiff"), false)
   // The reporting-line banner stays under redaction; the visible >100% week is named exactly.
-  equal(html.includes("汇报线自动代理 · 代表 王总（actingFor）"), true)
+  equal(html.includes("汇报线自动代理 · 代表 王总"), true)
+  equal(html.includes("actingFor"), false)
   equal(html.includes("批准后负荷将超过 100%"), true)
   equal(html.includes("你无权查看的负荷或项目影响"), false)
   equal(disabled(html, "drawer-approve-btn"), true)

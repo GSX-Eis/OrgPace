@@ -132,7 +132,7 @@ for (const r of [workload, collab({ has_redacted_cross_department: false })]) {
 const appeal = { id: "a1", request_id: "r1", item_id: "i1", employee_id: "e1", reason: "证据不足", status: "open", created_at: base.createdAt, resolved_at: null, resolution_note: null, employee_name: "林小雨", capability_name: "数据分析" };
 const row = (o, own) => ({ ...base, kind: "appeal", key: "appeal:a1", id: "a1", risk: own ? "ownAppeal" : "appeal", decidable: !own, isOwnAppeal: own, source: { ...appeal, ...o } });
 h = html(row({}, true));
-equal(h.includes("林小雨 · 数据分析"), true); equal(h.includes("证据不足"), true); equal(h.includes('data-testid="self-approval-forbidden"'), true); equal(h.includes("SelfApprovalForbidden"), true);
+equal(h.includes("林小雨 · 数据分析"), true); equal(h.includes("证据不足"), true); equal(h.includes('data-testid="self-approval-forbidden"'), true); equal(h.includes("不能审批本人的请求"), true); equal(h.includes("SelfApprovalForbidden"), false);
 for (const text of ["drawer-approve-btn", "drawer-reject-toggle", "维持原决定", "允许重新提交", "<textarea"]) equal(h.includes(text), false, text);
 h = html(row({}, false));
 equal(h.includes("维持原决定"), true); equal(h.includes("允许重新提交"), true); equal(h.includes('data-testid="self-approval-forbidden"'), false); equal(h.includes("drawer-approve-btn"), false);
@@ -209,7 +209,7 @@ await queries[0].queryFn(); equal(JSON.stringify(reviewCalls.at(-1)), JSON.strin
 // Loading and failures: no write control; a self request is told apart from a plain 403 and a 404.
 q = { isPending: true, isError: false, data: undefined }; h = html(profile()); equal(h.includes("正在加载"), true); nothingWritable(h);
 q = failed(403, { "x-error-code": "self_approval_forbidden" }); h = html(profile());
-equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("SelfApprovalForbidden"), true); equal(h.includes("你没有审批该申请的权限"), false); nothingWritable(h);
+equal(h.includes('data-testid="self-approval-forbidden"') && h.includes("不能审批本人的请求"), true); equal(h.includes("SelfApprovalForbidden"), false); equal(h.includes("你没有审批该申请的权限"), false); nothingWritable(h);
 q = failed(403); h = html(profile()); equal(h.includes("你没有审批该申请的权限"), true); equal(h.includes("self-approval-forbidden"), false); nothingWritable(h);
 q = failed(404); h = html(profile()); equal(h.includes("该申请不存在或已撤回"), true); equal(h.includes("你没有审批该申请的权限"), false); nothingWritable(h);
 // A request nobody can decide keeps its summary and reason, mounts no decision form and never reads the request.
