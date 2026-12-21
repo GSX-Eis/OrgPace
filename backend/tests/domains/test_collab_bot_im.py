@@ -200,6 +200,12 @@ def _displacement_skips_db_less_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _freeze_collab_current_week(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep solve_schedule anchored to fixture week W1 instead of wall-clock today."""
+    monkeypatch.setattr(collab_tools.calendar, "this_week", lambda _db, _org_id: W1)
+
+
 def _p(db: Session, env: _Env, key: str) -> Principal:
     oid = env.foid if key == "foreign" else env.oid
     p = get_org_principal(oid, db.get_one(User, env.users[key][0]), db)
