@@ -436,6 +436,81 @@ test("NERE-3003: non-admin appeals card and MyAppealsPanel are read-only and fre
   equal(emptyHtml.includes("你目前没有发起中的申诉"), true)
 })
 
+test("NERE-3040: non-admin appeals card hides 0 while loading or errored in zh-CN and en", async () => {
+  const renderCard = async (
+    lang: "zh-CN" | "en",
+    myAppealsStatus: "loading" | "error" | "ready",
+    myOpenAppealsCount = 0,
+  ) => {
+    await i18n.changeLanguage(lang)
+    try {
+      const html = await render(
+        createElement(ApprovalSummaryCards, {
+          counts: summarizeRows(mixed()),
+          bucket: "all",
+          delegates: [],
+          isOrgAdmin: false,
+          myOpenAppealsCount,
+          myAppealsStatus,
+        }),
+        "/reviews",
+      )
+      return (
+        html.match(/data-testid="summary-card-appeals"[\s\S]*?<\/a>/)?.[0] ?? ""
+      )
+    } finally {
+      await i18n.changeLanguage("zh-CN")
+    }
+  }
+
+  for (const [lang, loadingSub, errorSub, emptySub, openSub] of [
+    [
+      "zh-CN",
+      "正在加载申诉状态…",
+      "加载失败，点击查看并重试",
+      "由企业管理员处理",
+      "等企业管理员处理",
+    ],
+    [
+      "en",
+      "Loading your appeals...",
+      "Could not load; click to retry",
+      "Handled by org admin",
+      "Waiting for org admin",
+    ],
+  ] as const) {
+    const loadingHtml = await renderCard(lang, "loading", 0)
+    equal(loadingHtml.includes(">0<"), false, `${lang} loading`)
+    equal(loadingHtml.includes(">—<"), true, `${lang} loading`)
+    equal(loadingHtml.includes(loadingSub), true, `${lang} loading`)
+
+    const errorHtml = await renderCard(lang, "error", 0)
+    equal(errorHtml.includes(">0<"), false, `${lang} error`)
+    equal(errorHtml.includes(">—<"), true, `${lang} error`)
+    equal(errorHtml.includes(errorSub), true, `${lang} error`)
+
+    const readyEmpty = await renderCard(lang, "ready", 0)
+    equal(readyEmpty.includes(">0<"), true, `${lang} ready empty`)
+    equal(readyEmpty.includes(emptySub), true, `${lang} ready empty`)
+
+    const readyOpen = await renderCard(lang, "ready", 3)
+    equal(readyOpen.includes(">3<"), true, `${lang} ready open`)
+    equal(readyOpen.includes(openSub), true, `${lang} ready open`)
+
+    for (const h of [loadingHtml, errorHtml, readyEmpty, readyOpen]) {
+      const visible = h.replace(/<[^>]*>/g, " ")
+      for (const bad of [
+        "SelfApprovalForbidden",
+        "self_consent",
+        "actingFor",
+        "ownAppealNotice",
+      ])
+        equal(visible.includes(bad), false, `${lang} ${bad}`)
+    }
+  }
+  deepEqual(leaves(en.workbench), leaves(zh.workbench))
+})
+
 test("NERE-2804: English view has no Chinese copy and shares the same keys", async () => {
   await i18n.changeLanguage("en")
   try {

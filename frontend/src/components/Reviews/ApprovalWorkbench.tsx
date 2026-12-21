@@ -41,16 +41,21 @@ function cardCopy(
   t: TFunction,
   isOrgAdmin: boolean,
   myOpenAppealsCount: number,
+  myAppealsStatus: "loading" | "error" | "ready",
 ) {
   if (key === "appeals" && !isOrgAdmin) {
     return {
       title: t("reviews.workbench.cards.myAppeals.title"),
       tag: t("reviews.workbench.cards.myAppeals.tag"),
-      value: myOpenAppealsCount,
+      value: myAppealsStatus === "ready" ? myOpenAppealsCount : "—",
       sub: t(
-        myOpenAppealsCount > 0
-          ? "reviews.workbench.cards.myAppeals.subOpen"
-          : "reviews.workbench.cards.myAppeals.subEmpty",
+        myAppealsStatus === "loading"
+          ? "reviews.workbench.cards.myAppeals.subLoading"
+          : myAppealsStatus === "error"
+            ? "reviews.workbench.cards.myAppeals.subError"
+            : myOpenAppealsCount > 0
+              ? "reviews.workbench.cards.myAppeals.subOpen"
+              : "reviews.workbench.cards.myAppeals.subEmpty",
       ),
     }
   }
@@ -69,12 +74,14 @@ export function ApprovalSummaryCards({
   delegates,
   isOrgAdmin = true,
   myOpenAppealsCount = 0,
+  myAppealsStatus = "ready",
 }: {
   counts: ReturnType<typeof summarizeRows>
   bucket: ApprovalFilter
   delegates: readonly AutoDelegatePublic[]
   isOrgAdmin?: boolean
   myOpenAppealsCount?: number
+  myAppealsStatus?: "loading" | "error" | "ready"
 }) {
   const { t } = useTranslation()
   return (
@@ -85,7 +92,14 @@ export function ApprovalSummaryCards({
       >
         {CARDS.map((key) => ({
           key,
-          ...cardCopy(key, counts, t, isOrgAdmin, myOpenAppealsCount),
+          ...cardCopy(
+            key,
+            counts,
+            t,
+            isOrgAdmin,
+            myOpenAppealsCount,
+            myAppealsStatus,
+          ),
         })).map((card) => (
           <Link
             key={card.key}
