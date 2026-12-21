@@ -126,7 +126,8 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
   request,
 }) => {
   test.setTimeout(90_000)
-  const { base, open, accounts } = await setupProjectManagers(request)
+  const { base, open, accounts, adminToken, managerToken } =
+    await setupProjectManagers(request)
   const appealId = crypto.randomUUID()
   const appealRequests: string[] = []
   await page.route(`**${base}/appeals`, (route) => {
@@ -201,26 +202,44 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
     expect(appealRequests).toEqual([])
   }
 
-  // NERE-3003 SF-6 & SF-8: non-admin with own open appeal sees read-only card and profile panel.
-  const myAppeal = {
-    id: "my-appeal-1",
-    request_id: appealId,
-    item_id: "item-1",
-    employee_id: "emp-self",
-    reason: "本人补充证据申诉",
-    status: "open",
-    created_at: new Date().toISOString(),
-    resolved_at: null,
-    resolution_note: null,
-    capability_name: "数据分析",
-    before_level: "routine",
-    before_statement: "原陈述",
-    after_level: "independent_complex",
-    after_statement: "新陈述",
-    employee_feedback: null,
+  // NERE-3003 SF-6 & SF-8: seed a real appeal for manager A via the isolated fixture endpoint.
+  const orgId = base.split("/").pop()!
+  const post = async (url: string, token: string, data: object) => {
+    const r = await request.post(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      data,
+    })
+    expect(r.ok(), await r.text()).toBeTruthy()
+    return r.json()
   }
-  await page.route(`**${base}/appeals/mine`, (route) =>
-    route.fulfill({ json: [myAppeal] }),
+  const draft = await post(`${base}/me/requests`, managerToken, {
+    items: [
+      { op: "add", capability_key: "delivery", statement: "合成交付陈述" },
+    ],
+  })
+  const submitted = await post(
+    `${base}/me/requests/${draft.id}/submit`,
+    managerToken,
+    { revision: draft.revision },
+  )
+  await post(`${base}/reviews/${draft.id}/decisions`, adminToken, {
+    revision: submitted.revision,
+    decisions: [
+      {
+        item_id: draft.items[0].id,
+        decision: "rejected",
+        reason: "请补充依据",
+      },
+    ],
+  })
+  const seeded = await post(
+    `/api/v1/private/orgs/${orgId}/legacy-appeals`,
+    adminToken,
+    {
+      request_id: draft.id,
+      item_id: draft.items[0].id,
+      reason: "本人补充证据申诉",
+    },
   )
   appealRequests.length = 0
   await open(page, "A", "/reviews?type=appeals")
@@ -228,50 +247,44 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
     "我发起的申诉",
   )
   await expect(page.getByTestId("summary-card-appeals")).toContainText("1")
-  await expect(page.getByTestId("my-appeal-card-my-appeal-1")).toContainText(
+  await expect(page.getByTestId(`my-appeal-card-${seeded.id}`)).toContainText(
     "等企业管理员处理",
   )
   await expect(page.getByTestId("my-appeals-self-lock-notice")).toContainText(
     "你不能审批自己发起的申诉，系统已自动交给企业管理员处理",
   )
-  for (const forbidden of [
+  for (const bad of [
     "SelfApprovalForbidden",
     "self_consent",
     "actingFor",
     "ownAppealNotice",
-  ]) {
-    await expect(page.getByText(forbidden)).toHaveCount(0)
-  }
+  ])
+    await expect(page.getByText(bad)).toHaveCount(0)
   await expect(
     page.getByRole("button", {
       name: /批准|拒绝|裁决|维持原决定|允许重新提交/,
     }),
   ).toHaveCount(0)
   expect(appealRequests).toEqual([])
-
-  // SF-8: manager's own profile shows appeals panel, disputed count/filter and link back.
   const ownEmpId = accounts.find((a) => a.employee_code === "A")!.id
-  await page.route(`**${base}/employees/${ownEmpId}/profile`, async (route) => {
-    const data = await (await route.fetch()).json()
-    if (data.items?.length) {
-      data.items[0].status = "disputed"
-      data.counts = { ...data.counts, disputed: 1 }
-    }
-    await route.fulfill({ json: data })
-  })
   await open(page, "A", `/employees/${ownEmpId}`)
   const ownPanel = page.getByTestId("own-profile-appeals-panel")
   await expect(ownPanel).toContainText("我发起的申诉（1 条等企业管理员处理）")
-  await expect(ownPanel).toContainText("数据分析")
+  await expect(ownPanel).toContainText("合成交付")
   await expect(
     ownPanel.getByRole("button", {
       name: /批准|拒绝|裁决|维持原决定|允许重新提交/,
     }),
   ).toHaveCount(0)
-  const disputedChip = page.getByRole("button", { name: /申诉中\s*1/ })
-  await expect(disputedChip).toBeVisible()
-  await disputedChip.click()
-  await expect(page.getByText("申诉中").first()).toBeVisible()
+  const disputed = page.getByRole("article", { name: "合成交付", exact: true })
+  const ordinary = page.getByRole("article", { name: "合成验证", exact: true })
+  await expect(disputed).toBeVisible()
+  await expect(ordinary).toBeVisible()
+  const chip = page.getByRole("button", { name: /申诉中\s*1/ })
+  await chip.click()
+  await expect(chip).toHaveAttribute("aria-pressed", "true")
+  await expect(disputed.getByText("申诉中", { exact: true })).toBeVisible()
+  await expect(ordinary).toHaveCount(0)
   await ownPanel.getByRole("link", { name: "查看申诉进度" }).click()
   await expect(page).toHaveURL("/reviews?type=appeals")
 })
