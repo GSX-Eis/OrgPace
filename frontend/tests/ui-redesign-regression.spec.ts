@@ -664,7 +664,7 @@ const queueIds = {
   appeals: ["appeal:a-other", "appeal:a-own"],
   delegated: ["profile:p-safe-2", "workload:w-elastic"],
 } as const
-const actingBanner = "汇报线自动代理 · 代表 合成原经理（actingFor）"
+const actingBanner = "汇报线自动代理 · 代表 合成原经理"
 
 async function mountWorkbench(page: Page, request: APIRequestContext) {
   const { base, open } = await setupProjectManagers(request)
@@ -822,9 +822,9 @@ for (const viewport of [desktop, tablet]) {
       const cards = page.getByRole("navigation", { name: "待审批类型" })
       await expect(cards.getByRole("link")).toHaveText([
         "全部待审批8 项可决策9含 2 项低风险可安全批量",
-        "待员工确认self_consent1与经理审批严格分轨",
-        "申诉复核本人硬锁2SelfApprovalForbidden",
-        "代理待办actingFor2汇报线自动代理（无手动入口）",
+        "待员工确认需本人确认1与经理审批严格分轨",
+        "申诉复核本人不可自审2仅限企业管理员复核",
+        "代理待办汇报线代理2汇报线自动代理（无手动入口）",
       ])
       const shown = () =>
         page
@@ -946,7 +946,7 @@ for (const viewport of [desktop, tablet]) {
         "合成低风险甲（合成研发部）：合成交付：",
       )
       await expect(bar.getByRole("listitem").nth(1)).toContainText(
-        `${actingBanner}· 记入审计日志`,
+        `${actingBanner} · 记入审计日志`,
       )
       await expect(bar).toContainText("24 小时内可在审计日志一键撤回")
       const approve = page.getByTestId("batch-submit")
@@ -994,7 +994,7 @@ for (const viewport of [desktop, tablet]) {
       await page.getByTestId("batch-select-profile:p-safe-2").check()
       await expect(
         page.getByTestId("safe-batch-bar").getByRole("listitem"),
-      ).toContainText(`${actingBanner}· 记入审计日志`)
+      ).toContainText(`${actingBanner} · 记入审计日志`)
 
       await queueRow(page, "profile", "p-safe-2")
         .getByRole("button")
@@ -1006,7 +1006,7 @@ for (const viewport of [desktop, tablet]) {
         actingBanner,
       )
       await expect(drawer.getByTestId("acting-for-banner")).toContainText(
-        "来自只读 GET /me/review-delegations",
+        "来自只读代理关系，决策记入审计日志。",
       )
       await closeDrawer(page, drawer)
 
@@ -1056,16 +1056,14 @@ for (const viewport of [desktop, tablet]) {
         await expect(page.getByTestId("self-approval-forbidden")).toHaveCount(
           shownCopy === copies.self ? 1 : 0,
         )
-        await expect(page.getByText("SelfApprovalForbidden")).toHaveCount(
-          shownCopy === copies.self ? 1 : 0,
-        )
+        await expect(page.getByText("SelfApprovalForbidden")).toHaveCount(0)
       }
 
       await page.goto("/reviews?type=appeals")
       await expect(page.getByTestId("appeals-admin-only")).toHaveCount(0)
       const own = queueRow(page, "appeal", "a-own")
-      await expect(own).toContainText("SelfApprovalForbidden")
-      await expect(own).toContainText("ownAppealNotice：本人不可自审")
+      await expect(own).toContainText("本人不可自审")
+      await expect(own).toContainText("本人发起的申诉须由另一位企业管理员处理")
       const drawer = page.getByRole("dialog")
 
       await queueRow(page, "appeal", "a-other")
@@ -1085,8 +1083,9 @@ for (const viewport of [desktop, tablet]) {
       await own.getByRole("button").first().click()
       await expect420Drawer(page, drawer)
       const notice = drawer.getByTestId("self-approval-forbidden")
-      await expect(notice).toContainText("SelfApprovalForbidden")
+      await expect(notice).toContainText("不能审批本人的请求")
       await expect(notice).toContainText("不能处理自己提出的申诉")
+      await expect(drawer.getByText("SelfApprovalForbidden")).toHaveCount(0)
       await expect(drawer.getByRole("button")).toHaveText(["关闭"])
       await expect(drawer.locator("textarea, input")).toHaveCount(0)
       expect(writes).toEqual([])

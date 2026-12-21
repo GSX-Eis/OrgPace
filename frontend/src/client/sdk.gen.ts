@@ -99,6 +99,9 @@ import type {
   appealsListDisputesData,
   appealsListDisputesErrors,
   appealsListDisputesResponses,
+  appealsListMyAppealsData,
+  appealsListMyAppealsErrors,
+  appealsListMyAppealsResponses,
   appealsReadAppealData,
   appealsReadAppealErrors,
   appealsReadAppealResponses,
@@ -2541,6 +2544,24 @@ export class AppealsService {
         "Content-Type": "application/json",
         ...options.headers,
       },
+    })
+  }
+
+  /**
+   * List My Appeals
+   */
+  public static listMyAppeals<ThrowOnError extends boolean = true>(
+    options: Options<appealsListMyAppealsData, ThrowOnError>,
+  ) {
+    return (options.client ?? client).get<
+      appealsListMyAppealsResponses,
+      appealsListMyAppealsErrors,
+      ThrowOnError
+    >({
+      responseType: "json",
+      security: [{ scheme: "bearer", type: "http" }],
+      url: "/api/v1/orgs/{org_id}/appeals/mine",
+      ...options,
     })
   }
 

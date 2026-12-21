@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from fastapi import HTTPException
+from sqlalchemy import case
 from sqlmodel import Session, col, select
 
 from app.authz.deps import OrgAdminRequired
@@ -75,6 +76,8 @@ def with_names(
     session: Session, principal: Principal, items: list[AppealPublic]
 ) -> list[AppealPublic]:
     """Attach display names so the admin queue needs no per-row lookups."""
+    if not items:
+        return []
     org = principal.org_id
     rows = {
         row[0]: row
@@ -174,6 +177,27 @@ def read_appeal(
     ):
         raise employee.EmployeeRecordNotFound()
     return with_names(session, principal, [AppealPublic.model_validate(row)])[0]
+
+
+def list_my_appeals(principal: Principal, session: Session) -> list[AppealPublic]:
+    if principal.employee_id is None:
+        return []
+    rows = [
+        AppealPublic.model_validate(row)
+        for row in session.exec(
+            select(ReviewAppeal)
+            .where(
+                ReviewAppeal.org_id == principal.org_id,
+                ReviewAppeal.employee_id == principal.employee_id,
+            )
+            .order_by(
+                case((col(ReviewAppeal.status) == AppealStatus.OPEN, 0), else_=1),
+                col(ReviewAppeal.created_at).desc(),
+                col(ReviewAppeal.id).desc(),
+            )
+        ).all()
+    ]
+    return with_names(session, principal, rows)
 
 
 def list_disputes(

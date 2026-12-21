@@ -168,9 +168,7 @@ export function ProfileDrawerDecision({
         )}
       >
         {kind === "self" && (
-          <p className="font-semibold">
-            {t("reviews.gate.selfTitle")} · SelfApprovalForbidden
-          </p>
+          <p className="font-semibold">{t("reviews.gate.selfTitle")}</p>
         )}
         <p>
           {t(

@@ -285,8 +285,9 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     ).toBeVisible()
     await enter(ownerToken, `/reviews/${draft.id}`)
     await expect(page.getByTestId("self-approval-forbidden")).toContainText(
-      "SelfApprovalForbidden",
+      "不能审批本人的请求",
     )
+    await expect(page.getByText("SelfApprovalForbidden")).toHaveCount(0)
     await expect(page.getByRole("link", { name: /^待审批/ })).toHaveCount(0)
     const unpublished = await (
       await request.get(`${base}/employees/${subject.id}/profile`, { headers })
@@ -307,7 +308,7 @@ for (const reviewer of ["manager", "admin", "delegate"]) {
     await expect(page.getByRole("heading", { name: "画像审批" })).toBeVisible()
     if (reviewer === "delegate")
       await expect(
-        page.getByText("汇报线自动代理 · 代表 合成经理（actingFor）", {
+        page.getByText("汇报线自动代理 · 代表 合成经理", {
           exact: true,
         }),
       ).toBeVisible()

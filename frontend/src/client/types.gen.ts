@@ -15578,6 +15578,40 @@ export type appealsCreateAppealResponses = {
 export type appealsCreateAppealResponse =
   appealsCreateAppealResponses[keyof appealsCreateAppealResponses]
 
+export type appealsListMyAppealsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/appeals/mine"
+}
+
+export type appealsListMyAppealsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type appealsListMyAppealsError =
+  appealsListMyAppealsErrors[keyof appealsListMyAppealsErrors]
+
+export type appealsListMyAppealsResponses = {
+  /**
+   * Response Appeals-List My Appeals
+   *
+   * Successful Response
+   */
+  200: Array<AppealPublic>
+}
+
+export type appealsListMyAppealsResponse =
+  appealsListMyAppealsResponses[keyof appealsListMyAppealsResponses]
+
 export type appealsReadAppealData = {
   body?: never
   path: {

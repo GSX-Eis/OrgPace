@@ -67,6 +67,7 @@ def profile_items(
     claims: list[SnapshotClaim],
     disputed_keys: set[str] | None = None,
     stale_after_months: int | None = None,
+    disputed_definitions: list[CapabilityDefinition] | None = None,
 ) -> tuple[list[ProfileItem], ProfileCounts]:
     capabilities = list_capabilities(session, principal.org_id, schema_id)
     access = evidence_access(
@@ -104,6 +105,11 @@ def profile_items(
         for k, c in by_key.items()
         if k not in active_keys
     ]
+    seen_disputed = active_keys | by_key.keys()
+    for cap in disputed_definitions or []:
+        if cap.key not in seen_disputed:
+            seen_disputed.add(cap.key)
+            removed.append(cap)
     months = stale_after_months
     if months is None:
         months = session.exec(
@@ -415,6 +421,36 @@ def _profile_view(
                 relation=link.relation,
             )
         )
+    disputed_defs = (
+        list(
+            session.exec(
+                select(CapabilityDefinition)
+                .join(
+                    ChangeItem,
+                    (
+                        col(ChangeItem.capability_definition_id)
+                        == CapabilityDefinition.id
+                    )
+                    & (col(ChangeItem.org_id) == CapabilityDefinition.org_id),
+                )
+                .join(
+                    ReviewAppeal,
+                    (col(ReviewAppeal.item_id) == ChangeItem.id)
+                    & (col(ReviewAppeal.org_id) == ChangeItem.org_id),
+                )
+                .where(
+                    ReviewAppeal.org_id == principal.org_id,
+                    ReviewAppeal.employee_id == employee_id,
+                    ReviewAppeal.status == AppealStatus.OPEN,
+                )
+                .order_by(
+                    col(ReviewAppeal.created_at).desc(), col(ReviewAppeal.id).desc()
+                )
+            ).all()
+        )
+        if disputed_keys
+        else []
+    )
     items, counts = profile_items(
         session,
         principal,
@@ -424,6 +460,7 @@ def _profile_view(
         configured_months
         if configured_months is not None
         else DEFAULT_STALE_AFTER_MONTHS,
+        disputed_definitions=disputed_defs,
     )
     for item in items:
         item.in_department = not item.retired and item.capability.key in keys

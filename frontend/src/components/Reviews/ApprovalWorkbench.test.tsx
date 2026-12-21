@@ -26,6 +26,7 @@ import {
   parseApprovalFilter,
   summarizeRows,
 } from "./approvalRows"
+import { MyAppealsPanel } from "./MyAppealsPanel"
 
 const leaves = (o: unknown, p = ""): string[] =>
   typeof o === "object" && o
@@ -294,12 +295,14 @@ test("NERE-2804: own appeal is locked, read-only and shows the employee and capa
   for (const text of [
     "Lin Xiaoyu",
     "System Design",
-    "SelfApprovalForbidden",
-    "ownAppealNotice",
+    "本人不可自审",
+    "本人发起的申诉须由另一位企业管理员处理",
     "已锁定",
     "查看只读",
   ])
     equal(html.includes(text), true, text)
+  equal(html.includes("SelfApprovalForbidden"), false)
+  equal(html.includes("ownAppealNotice"), false)
   equal(html.includes("已等"), false)
   const other = await table(
     buildApprovalRows({
@@ -318,7 +321,8 @@ test("NERE-2804: actingFor badge, wait tones and the empty bucket", async () => 
       profiles: [profile("a", { acting_for_name: "Zhang Ming" })],
     }),
   )
-  equal(html.includes("汇报线自动代理 · 代表 Zhang Ming（actingFor）"), true)
+  equal(html.includes("汇报线自动代理 · 代表 Zhang Ming"), true)
+  equal(html.includes("actingFor"), false)
   equal(html.includes("已等 1 天"), true)
   const tones = [null, 0, 2, 3, 4, 5, 9].map(waitTone)
   deepEqual(
@@ -360,6 +364,76 @@ test("NERE-2804: four read-only cards, one current, delegate summary only on its
     )
   }
   equal((await cards("all")).includes("含 1 项低风险可安全批量"), true)
+})
+
+test("NERE-3003: non-admin appeals card and MyAppealsPanel are read-only and free of internal codes", async () => {
+  const nonAdminCards = await render(
+    createElement(ApprovalSummaryCards, {
+      counts: summarizeRows(mixed()),
+      bucket: "appeals",
+      delegates: [],
+      isOrgAdmin: false,
+      myOpenAppealsCount: 2,
+    }),
+    "/reviews?type=appeals",
+  )
+  for (const text of [
+    "我发起的申诉",
+    "本人不可自审",
+    "等企业管理员处理",
+    ">2<",
+  ])
+    equal(nonAdminCards.includes(text), true, text)
+  const nonAdminVisible = nonAdminCards.replace(/<[^>]*>/g, " ")
+  for (const bad of [
+    "SelfApprovalForbidden",
+    "self_consent",
+    "actingFor",
+    "ownAppealNotice",
+  ])
+    equal(nonAdminVisible.includes(bad), false, bad)
+
+  const panelHtml = await render(
+    createElement(MyAppealsPanel, {
+      appeals: [
+        appeal({
+          id: "ap-1",
+          status: "open",
+          capability_name: "数据分析",
+          reason: "补充项目成果",
+        }),
+        appeal({
+          id: "ap-2",
+          status: "upheld",
+          capability_name: "架构设计",
+          resolved_at: "2026-12-05T08:00:00Z",
+          resolution_note: "证据仍不足",
+        }),
+      ],
+    }),
+  )
+  for (const text of [
+    "my-appeals-self-lock-notice",
+    "你不能审批自己发起的申诉，系统已自动交给企业管理员处理",
+    "my-appeal-card-ap-1",
+    "等企业管理员处理",
+    "数据分析",
+    "补充项目成果",
+    "my-appeal-card-ap-2",
+    "已维持原决定",
+    "证据仍不足",
+  ])
+    equal(panelHtml.includes(text), true, text)
+  for (const forbidden of [
+    "<button",
+    'type="checkbox"',
+    "SelfApprovalForbidden",
+  ])
+    equal(panelHtml.includes(forbidden), false, forbidden)
+
+  const emptyHtml = await render(createElement(MyAppealsPanel, { appeals: [] }))
+  equal(emptyHtml.includes("my-appeals-empty"), true)
+  equal(emptyHtml.includes("你目前没有发起中的申诉"), true)
 })
 
 test("NERE-2804: English view has no Chinese copy and shares the same keys", async () => {

@@ -121,6 +121,20 @@ export function usePendingApprovals() {
   }
 }
 
+export function useMyAppeals(orgId?: string, enabled = true) {
+  return useQuery({
+    queryKey: ["my-appeals", orgId],
+    queryFn: async ({ signal }) =>
+      (
+        await AppealsService.listMyAppeals({
+          path: { org_id: orgId! },
+          signal,
+        })
+      ).data,
+    enabled: Boolean(orgId) && enabled,
+  })
+}
+
 /**
  * Unified approval queue: profile, workload, collaboration and appeal items.
  * Every source keeps its own permission gate. Delegations are read-only:
@@ -154,6 +168,7 @@ export function useApprovalWorkbench() {
         .data,
     enabled: Boolean(orgId) && isOrgAdmin,
   })
+  const myAppeals = useMyAppeals(orgId, Boolean(orgId) && !isOrgAdmin)
   const delegations = useQuery({
     queryKey: ["review-delegations", orgId],
     queryFn: async ({ signal }) =>
@@ -168,13 +183,18 @@ export function useApprovalWorkbench() {
   })
   const patchState = useSectionQueryState(patches)
   const appealState = useSectionQueryState(appeals)
+  const myAppealState = useSectionQueryState(myAppeals)
   // Each source keeps its own state, so one slow or failed source never hides the others.
   const queries = useMemo(
     () => ({
       profile: pending.profileQueries,
       workload: [pending.capacity, ...pending.workloadQueries],
       collab: collabOn ? [pending.capacity, patchState] : [pending.capacity],
-      appeal: isOrgAdmin ? [appealState] : EMPTY_QUERIES,
+      appeal: isOrgAdmin
+        ? [appealState]
+        : orgId
+          ? [myAppealState]
+          : EMPTY_QUERIES,
     }),
     [
       pending.capacity,
@@ -183,7 +203,9 @@ export function useApprovalWorkbench() {
       patchState,
       collabOn,
       appealState,
+      myAppealState,
       isOrgAdmin,
+      orgId,
     ],
   )
   const rows = useMemo(
@@ -205,10 +227,21 @@ export function useApprovalWorkbench() {
       employeeId,
     ],
   )
+  const myAppealsList = useMemo(
+    () => (isOrgAdmin ? [] : (myAppeals.data ?? [])),
+    [isOrgAdmin, myAppeals.data],
+  )
+  const myOpenAppealsCount = useMemo(
+    () => myAppealsList.filter((a) => a.status === "open").length,
+    [myAppealsList],
+  )
   return {
     rows,
     counts: useMemo(() => summarizeRows(rows), [rows]),
     queries,
     delegates: delegations.data?.auto_delegates ?? [],
+    myAppeals: myAppealsList,
+    myOpenAppealsCount,
+    isOrgAdmin,
   }
 }

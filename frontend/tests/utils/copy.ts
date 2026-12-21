@@ -13,8 +13,6 @@ const allowedWords = [
   "xlsx",
   "API",
   "RKNN",
-  "actingFor",
-  "SelfApprovalForbidden",
 ]
 
 /** Ignore addresses, URLs and exact fixture values, and allow named technical terms. */

@@ -79,8 +79,8 @@
     "selfBody": "本人的申请或申诉须由汇报线上级处理，你只能查看，批准和驳回已锁定。",
     "forbiddenError": "你没有审批该申请的权限",
     "notFoundError": "该申请不存在或已撤回",
-    "actingBanner": "汇报线自动代理 · 代表 {{name}}（actingFor）",
-    "actingSource": "来自只读 GET /me/review-delegations，决策记入审计日志。",
+    "actingBanner": "汇报线自动代理 · 代表 {{name}}",
+    "actingSource": "来自只读代理关系，决策记入审计日志。",
     "lockOverCap": "批准后负荷将超过 100%，属于禁区，不能批准。",
     "lockGoalOwner": "受波及项目缺少项目负责人确认，不能批准。",
     "lockHardCap": "批准后负荷将超过企业设定的负荷上限，不能批准。",
@@ -110,17 +110,23 @@
       },
       "self_consent": {
         "title": "待员工确认",
-        "tag": "self_consent",
+        "tag": "需本人确认",
         "sub": "与经理审批严格分轨"
       },
       "appeals": {
         "title": "申诉复核",
-        "tag": "本人硬锁",
-        "sub": "SelfApprovalForbidden"
+        "tag": "本人不可自审",
+        "sub": "仅限企业管理员复核"
+      },
+      "myAppeals": {
+        "title": "我发起的申诉",
+        "tag": "本人不可自审",
+        "subOpen": "等企业管理员处理",
+        "subEmpty": "由企业管理员处理"
       },
       "delegated": {
         "title": "代理待办",
-        "tag": "actingFor",
+        "tag": "汇报线代理",
         "sub": "汇报线自动代理（无手动入口）"
       }
     },
@@ -143,12 +149,12 @@
       "collab": "跨部门借调 · 禁批量",
       "critical": "关键路径硬锁 · 禁批量",
       "appeal": "申诉复核 · 禁批量",
-      "ownAppeal": "SelfApprovalForbidden"
+      "ownAppeal": "本人不可自审"
     },
     "riskSub": {
       "safe": "无员工反馈 · 负荷无变化",
       "feedback": "须先核对补充依据后逐条决策",
-      "ownAppeal": "ownAppealNotice：本人不可自审",
+      "ownAppeal": "本人发起的申诉须由另一位企业管理员处理",
       "critical": "受挤占：{{projects}}"
     },
     "role": {
@@ -181,7 +187,7 @@
       "title": "受限安全批量确认 · 已选 {{count}} 项低风险能力画像",
       "excluded": "已自动排除 {{count}} 项高风险（借调/赶工/关键路径/本人申诉/含反馈）",
       "line": "{{name}}（{{dept}}）：{{change}}",
-      "acting": "汇报线自动代理 · 代表 {{name}}（actingFor）· 记入审计日志",
+      "acting": "汇报线自动代理 · 代表 {{name}} · 记入审计日志",
       "confirmAdmin": "我已逐条核对以上 {{count}} 项低风险变更清单；知悉生效后 24 小时内可在审计日志一键撤回并恢复原版本",
       "confirmRequest": "我已逐条核对以上 {{count}} 项低风险变更清单；知悉生效后 24 小时内可联系企业管理员在审计日志一键撤回并恢复原版本",
       "sameEmployee": "同一员工每次安全批量仅限 1 项，保障 24 小时可撤回",
@@ -197,5 +203,19 @@
     "itemRejected": "{{name}}（拒绝）",
     "workloadSubject": "{{name}} · 申请负荷 {{percent}}",
     "returnedNote": "拒绝项已退回，请申请人修改后重提。"
+  },
+  "myAppeals": {
+    "selfLockNotice": "你不能审批自己发起的申诉，系统已自动交给企业管理员处理",
+    "empty": "你目前没有发起中的申诉",
+    "status": {
+      "open": "等企业管理员处理",
+      "reopened": "已支持（允许重新提交）",
+      "upheld": "已维持原决定"
+    },
+    "submittedAt": "提交时间：{{time}}",
+    "resolvedAt": "处理时间：{{time}}",
+    "resolutionNote": "处理结论：{{note}}",
+    "profileSummary": "我发起的申诉（{{count}} 条等企业管理员处理）",
+    "viewProgress": "查看申诉进度"
   }
 }

@@ -61,9 +61,9 @@ test("待审批角标汇总、分类与旧筛选项平滑回落", async ({ page,
   ).toBeVisible()
   await expect(cards.getByRole("link")).toHaveText([
     "全部待审批2 项可决策2含 0 项低风险可安全批量",
-    "待员工确认self_consent0与经理审批严格分轨",
-    "申诉复核本人硬锁0SelfApprovalForbidden",
-    "代理待办actingFor0汇报线自动代理（无手动入口）",
+    "待员工确认需本人确认0与经理审批严格分轨",
+    "我发起的申诉本人不可自审0由企业管理员处理",
+    "代理待办汇报线代理0汇报线自动代理（无手动入口）",
   ])
   await expect(page.getByTestId("summary-card-all")).toHaveAttribute(
     "aria-current",
@@ -126,7 +126,8 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
   request,
 }) => {
   test.setTimeout(90_000)
-  const { base, open } = await setupProjectManagers(request)
+  const { base, open, accounts, adminToken, managerToken } =
+    await setupProjectManagers(request)
   const appealId = crypto.randomUUID()
   const appealRequests: string[] = []
   await page.route(`**${base}/appeals`, (route) => {
@@ -187,13 +188,112 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
     appealRequests.length = 0
     await open(page, code, "/admin/appeals")
     await expect(page).toHaveURL("/reviews?type=appeals")
-    await expect(page.getByTestId("appeals-admin-only")).toContainText(
-      "申诉复核仅企业管理员可处理",
+    await expect(page.getByTestId("appeals-admin-only")).toHaveCount(0)
+    await expect(page.getByTestId("my-appeals-self-lock-notice")).toContainText(
+      "你不能审批自己发起的申诉，系统已自动交给企业管理员处理",
     )
     await expect(queueRow(page, "appeal", appealId)).toHaveCount(0)
     await expect(page.getByText("合成申诉原因")).toHaveCount(0)
+    await expect(
+      page.getByRole("button", {
+        name: /批准|拒绝|裁决|维持原决定|允许重新提交/,
+      }),
+    ).toHaveCount(0)
     expect(appealRequests).toEqual([])
   }
+
+  // NERE-3003 SF-6 & SF-8: seed a real appeal for manager A via the isolated fixture endpoint.
+  const orgId = base.split("/").pop()!
+  const post = async (url: string, token: string, data: object) => {
+    const r = await request.post(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      data,
+    })
+    expect(r.ok(), await r.text()).toBeTruthy()
+    return r.json()
+  }
+  const draft = await post(`${base}/me/requests`, managerToken, {
+    items: [
+      { op: "add", capability_key: "delivery", statement: "合成交付陈述" },
+      {
+        op: "add",
+        capability_key: "validation",
+        statement: "合成验证陈述",
+        level: "routine",
+      },
+    ],
+  })
+  const submitted = await post(
+    `${base}/me/requests/${draft.id}/submit`,
+    managerToken,
+    { revision: draft.revision },
+  )
+  await post(`${base}/reviews/${draft.id}/decisions`, adminToken, {
+    revision: submitted.revision,
+    decisions: [
+      {
+        item_id: draft.items[0].id,
+        decision: "rejected",
+        reason: "请补充依据",
+      },
+      { item_id: draft.items[1].id, decision: "approved" },
+    ],
+  })
+  const seeded = await post(
+    `/api/v1/private/orgs/${orgId}/legacy-appeals`,
+    adminToken,
+    {
+      request_id: draft.id,
+      item_id: draft.items[0].id,
+      reason: "本人补充证据申诉",
+    },
+  )
+  appealRequests.length = 0
+  await open(page, "A", "/reviews?type=appeals")
+  await expect(page.getByTestId("summary-card-appeals")).toContainText(
+    "我发起的申诉",
+  )
+  await expect(page.getByTestId("summary-card-appeals")).toContainText("1")
+  await expect(page.getByTestId(`my-appeal-card-${seeded.id}`)).toContainText(
+    "等企业管理员处理",
+  )
+  await expect(page.getByTestId("my-appeals-self-lock-notice")).toContainText(
+    "你不能审批自己发起的申诉，系统已自动交给企业管理员处理",
+  )
+  for (const bad of [
+    "SelfApprovalForbidden",
+    "self_consent",
+    "actingFor",
+    "ownAppealNotice",
+  ])
+    await expect(page.getByText(bad)).toHaveCount(0)
+  await expect(
+    page.getByRole("button", {
+      name: /批准|拒绝|裁决|维持原决定|允许重新提交/,
+    }),
+  ).toHaveCount(0)
+  expect(appealRequests).toEqual([])
+  const ownEmpId = accounts.find((a) => a.employee_code === "A")!.id
+  await open(page, "A", `/employees/${ownEmpId}`)
+  const ownPanel = page.getByTestId("own-profile-appeals-panel")
+  await expect(ownPanel).toContainText("我发起的申诉（1 条等企业管理员处理）")
+  await expect(ownPanel).toContainText("合成交付")
+  await expect(
+    ownPanel.getByRole("button", {
+      name: /批准|拒绝|裁决|维持原决定|允许重新提交/,
+    }),
+  ).toHaveCount(0)
+  const disputed = page.getByRole("article", { name: "合成交付", exact: true })
+  const ordinary = page.getByRole("article", { name: "合成验证", exact: true })
+  await expect(disputed).toBeVisible()
+  await expect(ordinary).toBeVisible()
+  const chip = page.getByRole("button", { name: /申诉中\s*1/ })
+  await chip.click()
+  await expect(chip).toHaveAttribute("aria-pressed", "true")
+  await expect(disputed.getByText("申诉中", { exact: true })).toBeVisible()
+  await expect(ordinary).toHaveCount(0)
+  await ownPanel.getByRole("link", { name: "查看申诉进度" }).click()
+  await expect(page).toHaveURL("/reviews?type=appeals")
 })
 
 test("审批抽屉提交：成功即移除并提示，失败保留现场且不误扣计数", async ({
