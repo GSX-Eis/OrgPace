@@ -235,6 +235,14 @@ export function useApprovalWorkbench() {
     () => myAppealsList.filter((a) => a.status === "open").length,
     [myAppealsList],
   )
+  const myAppealsStatus: "loading" | "error" | "ready" =
+    !isOrgAdmin && orgId && myAppeals.data === undefined
+      ? myAppeals.isError
+        ? "error"
+        : myAppeals.isPending
+          ? "loading"
+          : "ready"
+      : "ready"
   return {
     rows,
     counts: useMemo(() => summarizeRows(rows), [rows]),
@@ -242,6 +250,7 @@ export function useApprovalWorkbench() {
     delegates: delegations.data?.auto_delegates ?? [],
     myAppeals: myAppealsList,
     myOpenAppealsCount,
+    myAppealsStatus,
     isOrgAdmin,
   }
 }

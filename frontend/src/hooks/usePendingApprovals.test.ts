@@ -209,7 +209,7 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     mock.module("@tanstack/react-router", () => ({
       ...real,
       createFileRoute: () => (opts) => ({ options: opts, useSearch: () => search }),
-      Link: ({ children }) => createElement("a", null, children),
+      Link: ({ children, "data-testid": testId }) => createElement("a", { "data-testid": testId }, children),
     }))
     mock.module("@/hooks/useOrg", () => ({
       useOrg: () => ({ org: { id: "org-1" }, roles, employeeId: "emp-1" }),
@@ -295,7 +295,8 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     roles = ["org_admin"]
     equal(page().includes("appeals-admin-only"), false)
 
-    // NERE-3003 Gate 1 Blocker 1: non-admin my-appeals never blocks empty pending queue.
+    // NERE-3003 Gate 1 Blocker 1 & NERE-3040: non-admin my-appeals never blocks empty pending queue
+    // and never reports a fake 0 while loading or failing.
     const savedRows = [...rows]
     roles = ["dept_manager"]
     rows.length = 0
@@ -303,13 +304,30 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     queries.profile = [query(false, false)]
     queries.workload = [query(false, false)]
     queries.collab = [query(false, false)]
-    for (const state of [query(true, false), query(false, true)]) {
+    for (const [state, subCopy] of [
+      [query(true, false), "正在加载申诉状态…"],
+      [query(false, true), "加载失败，点击查看并重试"],
+    ]) {
       queries.appeal = [state]
       const html = page()
       equal(html.includes("该分类暂无待审批事项"), true)
       equal(html.includes('aria-label="正在加载"'), false)
       equal(html.includes('role="alert"'), false)
+      const cardMatch = html.match(/data-testid="summary-card-appeals"[\\s\\S]*?<\\/a>/)
+      const cardHtml = cardMatch ? cardMatch[0] : ""
+      equal(cardHtml.includes(">0<"), false, subCopy)
+      equal(cardHtml.includes(">—<"), true, subCopy)
+      equal(cardHtml.includes(subCopy), true, subCopy)
     }
+    search = { type: "appeals" }
+    queries.appeal = [query(false, true)]
+    const failedAppeals = page()
+    equal(failedAppeals.includes('role="alert"'), true)
+    const failedCardMatch = failedAppeals.match(/data-testid="summary-card-appeals"[\\s\\S]*?<\\/a>/)
+    const failedCardHtml = failedCardMatch ? failedCardMatch[0] : ""
+    equal(failedCardHtml.includes(">0<"), false)
+    equal(failedCardHtml.includes(">—<"), true)
+    equal(failedCardHtml.includes("加载失败，点击查看并重试"), true)
     roles = ["org_admin"]
     rows.push(...savedRows)
 
@@ -388,7 +406,7 @@ test("NERE-3003: own profile appeals panel distinguishes loading, error and empt
     import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"
     import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
     const router = await import("@tanstack/react-router")
-    mock.module("@tanstack/react-router", () => ({ ...router, Link: () => null }))
+    mock.module("@tanstack/react-router", () => ({ ...router, Link: ({ to, search, children }) => createElement("a", { href: search?.type ? to + "?type=" + search.type : to }, children) }))
     mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "org-1" }, roles: ["dept_manager"], employeeId: "emp-1" }) }))
     mock.module("@/components/Profile/ProfileVisibility", () => ({ ProfileVisibility: () => null }))
     let query = { isPending: true, isError: false, isSuccess: false }
@@ -400,6 +418,18 @@ test("NERE-3003: own profile appeals panel distinguishes loading, error and empt
       const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(EmployeeDetailTabs, { employee, tab: "appeals", onTabChange: () => {}, children: null, evidence: null })))
       equal(html.includes("你目前没有发起中的申诉"), false); equal(html.includes("0 条"), false)
     }
+    // NERE-3040: default own profile (no tab=appeals) keeps retry & progress link on error, hides when empty success.
+    query = { isPending: false, isError: true, isSuccess: false, refetch: () => {} }
+    const defaultErrorHtml = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(EmployeeDetailTabs, { employee, onTabChange: () => {}, children: null, evidence: null })))
+    equal(defaultErrorHtml.includes('data-testid="own-profile-appeals-panel"'), true)
+    equal(defaultErrorHtml.includes('role="alert"'), true)
+    equal(defaultErrorHtml.includes('href="/reviews?type=appeals"'), true)
+    equal(defaultErrorHtml.includes("<button"), true) // retry button only, no approve/reject
+    equal(defaultErrorHtml.includes("批准"), false)
+    equal(defaultErrorHtml.includes("拒绝"), false)
+    query = { isPending: false, isError: false, isSuccess: true, data: [], refetch: () => {} }
+    const defaultEmptyHtml = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(EmployeeDetailTabs, { employee, onTabChange: () => {}, children: null, evidence: null })))
+    equal(defaultEmptyHtml.includes('data-testid="own-profile-appeals-panel"'), false)
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,
@@ -429,10 +459,12 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     }))
     // Like TanStack Query: a disabled query stays pending and may still hold cached data.
     const capacity = { enabled: true }
+    const myAppealsResult = { isPending: false, isError: false, isSuccess: true, data: undefined, refetch: async () => {} }
     mock.module("@tanstack/react-query", () => ({
       queryOptions: (o) => o,
       useQuery: (opts) => {
         seen.push(opts)
+        if (opts.queryKey[0] === "my-appeals") return myAppealsResult
         if (opts.queryKey[0] === "collab")
           return {
             isPending: !opts.enabled,
@@ -480,6 +512,17 @@ test("NERE-2782: useApprovalWorkbench gates appeals to org admins and only reads
     equal(seen.some((o) => o.queryKey[0] === "collab" && o.enabled), false)
     equal(Object.values(result.queries).flat().some((q) => q.isError || q.isPending), false)
     deepEqual(result.rows.map((r) => r.id), ["p"])
+    equal(result.myAppealsStatus, "ready")
+    // NERE-3040: direct myAppealsStatus assertions for non-admin loading, error, cached-error, and admin.
+    Object.assign(myAppealsResult, { isPending: true, isError: false, isSuccess: false, data: undefined })
+    equal(useApprovalWorkbench().myAppealsStatus, "loading")
+    Object.assign(myAppealsResult, { isPending: false, isError: true, isSuccess: false, data: undefined })
+    equal(useApprovalWorkbench().myAppealsStatus, "error")
+    Object.assign(myAppealsResult, { isPending: false, isError: true, isSuccess: false, data: [{ id: "a1", status: "open" }] })
+    equal(useApprovalWorkbench().myAppealsStatus, "ready")
+    user.roles = ["org_admin"]
+    Object.assign(myAppealsResult, { isPending: false, isError: true, isSuccess: false, data: undefined })
+    equal(useApprovalWorkbench().myAppealsStatus, "ready")
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,

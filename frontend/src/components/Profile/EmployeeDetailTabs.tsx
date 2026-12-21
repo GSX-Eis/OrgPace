@@ -232,61 +232,62 @@ export function EmployeeDetailTabs({
           </div>
         </details>
       )}
-      {isOwnProfile && (myOpenAppeals.length > 0 || showAppeals) && (
-        <details
-          key={String(showAppeals)}
-          open={showAppeals || myOpenAppeals.length > 0}
-          data-testid="own-profile-appeals-panel"
-          className="rounded-xl border border-amber-500/40 bg-amber-500/10"
-        >
-          <summary className="cursor-pointer px-4 py-3 font-medium">
-            {myAppeals.isSuccess
-              ? t("reviews.myAppeals.profileSummary", {
-                  count: myOpenAppeals.length,
-                })
-              : t("reviews.workbench.cards.myAppeals.title")}
-          </summary>
-          <div className="space-y-3 border-t border-amber-500/40 bg-background p-4 text-sm">
-            <p className="text-amber-900 dark:text-amber-200">
-              {t("reviews.myAppeals.selfLockNotice")}
-            </p>
-            {myAppeals.isPending ? (
-              <ProfileLoading />
-            ) : myAppeals.isError ? (
-              <ProfileError retry={() => myAppeals.refetch()} />
-            ) : myOpenAppeals.length > 0 ? (
-              <ul className="space-y-2">
-                {myOpenAppeals.map((appeal) => (
-                  <li
-                    key={appeal.id}
-                    className="rounded-md border border-surface-border p-3"
-                  >
-                    <p className="font-medium">
-                      {appeal.capability_name ??
-                        t("reviews.workbench.kind.appeal")}{" "}
-                      · {t(`reviews.myAppeals.status.${appeal.status}`)}
-                    </p>
-                    <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                      {appeal.reason}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-muted-foreground">
-                {t("reviews.myAppeals.empty")}
+      {isOwnProfile &&
+        (myOpenAppeals.length > 0 || myAppeals.isError || showAppeals) && (
+          <details
+            key={String(showAppeals)}
+            open={showAppeals || myOpenAppeals.length > 0 || myAppeals.isError}
+            data-testid="own-profile-appeals-panel"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10"
+          >
+            <summary className="cursor-pointer px-4 py-3 font-medium">
+              {myAppeals.isSuccess
+                ? t("reviews.myAppeals.profileSummary", {
+                    count: myOpenAppeals.length,
+                  })
+                : t("reviews.workbench.cards.myAppeals.title")}
+            </summary>
+            <div className="space-y-3 border-t border-amber-500/40 bg-background p-4 text-sm">
+              <p className="text-amber-900 dark:text-amber-200">
+                {t("reviews.myAppeals.selfLockNotice")}
               </p>
-            )}
-            <Link
-              to="/reviews"
-              search={{ type: "appeals" }}
-              className="inline-block text-primary underline"
-            >
-              {t("reviews.myAppeals.viewProgress")}
-            </Link>
-          </div>
-        </details>
-      )}
+              {myAppeals.isPending ? (
+                <ProfileLoading />
+              ) : myAppeals.isError ? (
+                <ProfileError retry={() => myAppeals.refetch()} />
+              ) : myOpenAppeals.length > 0 ? (
+                <ul className="space-y-2">
+                  {myOpenAppeals.map((appeal) => (
+                    <li
+                      key={appeal.id}
+                      className="rounded-md border border-surface-border p-3"
+                    >
+                      <p className="font-medium">
+                        {appeal.capability_name ??
+                          t("reviews.workbench.kind.appeal")}{" "}
+                        · {t(`reviews.myAppeals.status.${appeal.status}`)}
+                      </p>
+                      <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                        {appeal.reason}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-muted-foreground">
+                  {t("reviews.myAppeals.empty")}
+                </p>
+              )}
+              <Link
+                to="/reviews"
+                search={{ type: "appeals" }}
+                className="inline-block text-primary underline"
+              >
+                {t("reviews.myAppeals.viewProgress")}
+              </Link>
+            </div>
+          </details>
+        )}
       <Tabs
         value={selected}
         onValueChange={onTabChange}

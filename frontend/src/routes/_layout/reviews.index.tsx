@@ -62,6 +62,15 @@ function ReviewsPage() {
   const batch = visible.filter((r) => picked.has(r.key))
   const isOrgAdmin = roles.includes("org_admin")
   const showMyAppeals = type === "appeals" && !isOrgAdmin
+  const myAppealsStatus =
+    queue.myAppealsStatus ??
+    (!isOrgAdmin && (queue.myAppeals?.length ?? 0) === 0
+      ? queue.queries.appeal.some((q) => q.isError)
+        ? "error"
+        : queue.queries.appeal.some((q) => q.isPending)
+          ? "loading"
+          : "ready"
+      : "ready")
   const relevant = SOURCES[type]
     .filter((kind) => isOrgAdmin || type !== "all" || kind !== "appeal")
     .flatMap((kind) => queue.queries[kind])
@@ -86,6 +95,7 @@ function ReviewsPage() {
         delegates={queue.delegates}
         isOrgAdmin={isOrgAdmin}
         myOpenAppealsCount={queue.myOpenAppealsCount}
+        myAppealsStatus={myAppealsStatus}
       />
       {failed && (
         <ProfileError

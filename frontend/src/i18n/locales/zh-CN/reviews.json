@@ -122,7 +122,9 @@
         "title": "我发起的申诉",
         "tag": "本人不可自审",
         "subOpen": "等企业管理员处理",
-        "subEmpty": "由企业管理员处理"
+        "subEmpty": "由企业管理员处理",
+        "subLoading": "正在加载申诉状态…",
+        "subError": "加载失败，点击查看并重试"
       },
       "delegated": {
         "title": "代理待办",

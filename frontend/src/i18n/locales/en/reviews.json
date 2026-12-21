@@ -122,7 +122,9 @@
         "title": "My appeals",
         "tag": "No self-approval",
         "subOpen": "Waiting for org admin",
-        "subEmpty": "Handled by org admin"
+        "subEmpty": "Handled by org admin",
+        "subLoading": "Loading your appeals...",
+        "subError": "Could not load; click to retry"
       },
       "delegated": {
         "title": "Delegated to you",
