@@ -83,42 +83,42 @@ export function ApprovalSummaryCards({
         aria-label={t("reviews.list.filterNavAria")}
         className="grid grid-cols-2 gap-2 lg:grid-cols-4"
       >
-        {CARDS.map((key) => {
-          const card = cardCopy(key, counts, t, isOrgAdmin, myOpenAppealsCount)
-          return (
-            <Link
-              key={key}
-              to="/reviews"
-              search={{ type: key === "all" ? undefined : key }}
-              activeOptions={{
-                exact: true,
-                includeSearch: true,
-                explicitUndefined: true,
-              }}
-              aria-current={bucket === key ? "page" : undefined}
-              data-testid={`summary-card-${key}`}
-              className="min-w-0 rounded-lg border border-surface-border bg-surface p-3 text-sm hover:bg-muted aria-[current=page]:border-primary aria-[current=page]:ring-1 aria-[current=page]:ring-primary"
-            >
-              <span className="flex flex-wrap items-center justify-between gap-1">
-                <span className="font-medium wrap-anywhere">{card.title}</span>
-                <span
-                  className={cn(
-                    "rounded-full px-2 py-0.5 text-xs font-medium wrap-anywhere",
-                    tagTone(key),
-                  )}
-                >
-                  {card.tag}
-                </span>
+        {CARDS.map((key) => ({
+          key,
+          ...cardCopy(key, counts, t, isOrgAdmin, myOpenAppealsCount),
+        })).map((card) => (
+          <Link
+            key={card.key}
+            to="/reviews"
+            search={{ type: card.key === "all" ? undefined : card.key }}
+            activeOptions={{
+              exact: true,
+              includeSearch: true,
+              explicitUndefined: true,
+            }}
+            aria-current={bucket === card.key ? "page" : undefined}
+            data-testid={`summary-card-${card.key}`}
+            className="min-w-0 rounded-lg border border-surface-border bg-surface p-3 text-sm hover:bg-muted aria-[current=page]:border-primary aria-[current=page]:ring-1 aria-[current=page]:ring-primary"
+          >
+            <span className="flex flex-wrap items-center justify-between gap-1">
+              <span className="font-medium wrap-anywhere">{card.title}</span>
+              <span
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-xs font-medium wrap-anywhere",
+                  tagTone(card.key),
+                )}
+              >
+                {card.tag}
               </span>
-              <span className="block text-2xl font-semibold tabular-nums">
-                {card.value}
-              </span>
-              <span className="block text-xs text-muted-foreground wrap-anywhere">
-                {card.sub}
-              </span>
-            </Link>
-          )
-        })}
+            </span>
+            <span className="block text-2xl font-semibold tabular-nums">
+              {card.value}
+            </span>
+            <span className="block text-xs text-muted-foreground wrap-anywhere">
+              {card.sub}
+            </span>
+          </Link>
+        ))}
       </nav>
       {bucket === "delegated" && delegates.length > 0 && (
         <p

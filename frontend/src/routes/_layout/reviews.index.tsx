@@ -60,12 +60,17 @@ function ReviewsPage() {
   )
   if (picked.size !== selected.size) setSelected(picked)
   const batch = visible.filter((r) => picked.has(r.key))
-  const relevant = SOURCES[type].flatMap((kind) => queue.queries[kind])
-  const loading = relevant.some((q) => q.isPending)
-  const failed = relevant.some((q) => q.isError)
   const isOrgAdmin = roles.includes("org_admin")
   const showMyAppeals = type === "appeals" && !isOrgAdmin
-  const open = queue.rows.find((r) => r.key === openKey) ?? null
+  const relevant = SOURCES[type]
+    .filter((kind) => isOrgAdmin || type !== "all" || kind !== "appeal")
+    .flatMap((kind) => queue.queries[kind])
+  const loading = relevant.some((q) => q.isPending)
+  const failed = relevant.some((q) => q.isError)
+  if (showMyAppeals && openKey !== null) setOpenKey(null)
+  const open = showMyAppeals
+    ? null
+    : (queue.rows.find((r) => r.key === openKey) ?? null)
   const toggle = (key: string) =>
     setSelected((prev) => {
       const next = new Set(prev)

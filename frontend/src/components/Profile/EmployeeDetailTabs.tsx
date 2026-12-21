@@ -240,15 +240,21 @@ export function EmployeeDetailTabs({
           className="rounded-xl border border-amber-500/40 bg-amber-500/10"
         >
           <summary className="cursor-pointer px-4 py-3 font-medium">
-            {t("reviews.myAppeals.profileSummary", {
-              count: myOpenAppeals.length,
-            })}
+            {myAppeals.isSuccess
+              ? t("reviews.myAppeals.profileSummary", {
+                  count: myOpenAppeals.length,
+                })
+              : t("reviews.workbench.cards.myAppeals.title")}
           </summary>
           <div className="space-y-3 border-t border-amber-500/40 bg-background p-4 text-sm">
             <p className="text-amber-900 dark:text-amber-200">
               {t("reviews.myAppeals.selfLockNotice")}
             </p>
-            {myOpenAppeals.length > 0 ? (
+            {myAppeals.isPending ? (
+              <ProfileLoading />
+            ) : myAppeals.isError ? (
+              <ProfileError retry={() => myAppeals.refetch()} />
+            ) : myOpenAppeals.length > 0 ? (
               <ul className="space-y-2">
                 {myOpenAppeals.map((appeal) => (
                   <li

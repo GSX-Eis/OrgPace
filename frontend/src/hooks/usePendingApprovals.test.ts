@@ -295,6 +295,24 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     roles = ["org_admin"]
     equal(page().includes("appeals-admin-only"), false)
 
+    // NERE-3003 Gate 1 Blocker 1: non-admin my-appeals never blocks empty pending queue.
+    const savedRows = [...rows]
+    roles = ["dept_manager"]
+    rows.length = 0
+    search = {}
+    queries.profile = [query(false, false)]
+    queries.workload = [query(false, false)]
+    queries.collab = [query(false, false)]
+    for (const state of [query(true, false), query(false, true)]) {
+      queries.appeal = [state]
+      const html = page()
+      equal(html.includes("该分类暂无待审批事项"), true)
+      equal(html.includes('aria-label="正在加载"'), false)
+      equal(html.includes('role="alert"'), false)
+    }
+    roles = ["org_admin"]
+    rows.push(...savedRows)
+
     // A pending or failed source only affects the filters that read it.
     const row = (kind, id) => 'data-testid="approval-row-' + kind + ":" + id + '"'
     for (const unrelated of [query(true, false), query(false, true)]) {
@@ -343,6 +361,45 @@ test("NERE-2805: /reviews renders the 4 cards, 6 columns, locks high-risk batch 
     refresh(false); renderQueue(); toggle("b")
     refresh(true)
     deepEqual(renderQueue()[4].props.rows.map((r) => r.id), ["b"])
+
+    // NERE-3003 Gate 1 Blocker 2: returning to personal appeals closes any open approval drawer.
+    refresh(true)
+    roles = ["dept_manager"]
+    search = {}
+    state = [new Set(), "profile:a", Date.now()]
+    const openRow = renderQueue().at(-1).props.row
+    equal(openRow?.key, "profile:a")
+    equal(openRow?.decidable, true)
+    search = { type: "appeals" }
+    const drawer = renderQueue().find((child) => child?.props?.onDecided)
+    equal(drawer?.props.row ?? null, null)
+  `
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(result.status, 0, result.stderr || result.stdout)
+})
+
+test("NERE-3003: own profile appeals panel distinguishes loading, error and empty state", () => {
+  const frontendDir = path.resolve(import.meta.dirname, "../..")
+  const script = `
+    import { mock } from "bun:test"; import { equal } from "node:assert/strict"
+    import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"
+    import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+    const router = await import("@tanstack/react-router")
+    mock.module("@tanstack/react-router", () => ({ ...router, Link: () => null }))
+    mock.module("@/hooks/useOrg", () => ({ useOrg: () => ({ org: { id: "org-1" }, roles: ["dept_manager"], employeeId: "emp-1" }) }))
+    mock.module("@/components/Profile/ProfileVisibility", () => ({ ProfileVisibility: () => null }))
+    let query = { isPending: true, isError: false, isSuccess: false }
+    mock.module("@/hooks/usePendingApprovals", () => ({ useMyAppeals: () => query }))
+    const i18n = (await import("@/i18n")).default; await i18n.changeLanguage("zh-CN")
+    const { EmployeeDetailTabs } = await import("@/components/Profile/EmployeeDetailTabs")
+    const employee = { id: "emp-1", display_name: "合成经理", employment_status: "active" }
+    for (query of [{ isPending: true, isError: false, isSuccess: false }, { isPending: false, isError: true, isSuccess: false, refetch: () => {} }]) {
+      const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(EmployeeDetailTabs, { employee, tab: "appeals", onTabChange: () => {}, children: null, evidence: null })))
+      equal(html.includes("你目前没有发起中的申诉"), false); equal(html.includes("0 条"), false)
+    }
   `
   const result = spawnSync(process.execPath, ["-e", script], {
     cwd: frontendDir,

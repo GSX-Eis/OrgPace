@@ -433,50 +433,51 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
     db.commit()
 
     now = datetime.now(UTC)
-    own_upheld = ReviewAppeal(
-        org_id=owner.org_id,
-        request_id=request.id,
-        item_id=request.items[0].id,
-        employee_id=owner.employee_id,
-        reason="已维持的历史申诉",
-        status=AppealStatus.UPHELD,
+
+    def mk(
+        req: object, emp_id: UUID, reason: str, status: AppealStatus, **kw: object
+    ) -> ReviewAppeal:
+        r = ReviewAppeal(
+            org_id=owner.org_id,
+            request_id=req.id,
+            item_id=req.items[0].id,
+            employee_id=emp_id,
+            reason=reason,
+            status=status,
+            **kw,
+        )  # type: ignore[attr-defined,arg-type]
+        db.add(r)
+        return r
+
+    own_upheld = mk(
+        request,
+        owner.employee_id,
+        "已维持的历史申诉",
+        AppealStatus.UPHELD,
         created_at=now - timedelta(days=3),
         resolved_at=now - timedelta(days=2),
         resolution_note="证据仍不足",
     )
-    own_reopened = ReviewAppeal(
-        org_id=owner.org_id,
-        request_id=request.id,
-        item_id=request.items[0].id,
-        employee_id=owner.employee_id,
-        reason="已支持的历史申诉",
-        status=AppealStatus.REOPENED,
+    own_reopened = mk(
+        request,
+        owner.employee_id,
+        "已支持的历史申诉",
+        AppealStatus.REOPENED,
         created_at=now - timedelta(days=1),
         resolved_at=now - timedelta(hours=12),
         resolution_note="允许补充重提",
     )
-    own_open = ReviewAppeal(
-        org_id=owner.org_id,
-        request_id=request.id,
-        item_id=request.items[0].id,
-        employee_id=owner.employee_id,
-        reason="进行中的本人申诉",
-        status=AppealStatus.OPEN,
+    own_open = mk(
+        request,
+        owner.employee_id,
+        "进行中的本人申诉",
+        AppealStatus.OPEN,
         created_at=now - timedelta(days=2),
     )
-    foreign_emp_appeal = ReviewAppeal(
-        org_id=other_owner.org_id,
-        request_id=other_req.id,
-        item_id=other_req.items[0].id,
-        employee_id=other_emp_id,
-        reason="他人进行中的申诉",
-        status=AppealStatus.OPEN,
-        created_at=now,
+    foreign_emp_appeal = mk(
+        other_req, other_emp_id, "他人进行中的申诉", AppealStatus.OPEN, created_at=now
     )
-    db.add_all([own_upheld, own_reopened, own_open, foreign_emp_appeal])
     db.commit()
-    for r in (own_upheld, own_reopened, own_open, foreign_emp_appeal):
-        db.refresh(r)
 
     base, emp_headers = f"/api/v1/orgs/{owner.org_id}/appeals", demo[2]["employee"]
     res = client.get(f"{base}/mine", headers=emp_headers)
@@ -498,6 +499,20 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
         f"/api/v1/orgs/{uuid4()}/appeals/mine", headers=emp_headers
     ).status_code in (403, 404)
     assert appeal.list_my_appeals(replace(owner, employee_id=None), db) == []
+    # SF-1 (manager HTTP): sees only own appeal, never subordinate's open appeal.
+    mgr_appeal = ReviewAppeal(
+        org_id=owner.org_id,
+        request_id=request.id,
+        item_id=request.items[0].id,
+        employee_id=reviewer.employee_id,
+        reason="经理本人申诉",
+        status=AppealStatus.UPHELD,
+    )
+    db.add(mgr_appeal)
+    db.commit()
+    mgr_res = client.get(f"{base}/mine", headers=demo[2]["manager"])
+    assert mgr_res.status_code == 200
+    assert [row["id"] for row in mgr_res.json()] == [str(mgr_appeal.id)]
     assert client.get(base, headers=emp_headers).status_code == 403
 
     admin_membership = db.exec(
@@ -505,6 +520,15 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
             OrgMembership.org_id == owner.org_id, OrgMembership.user_id == admin.user_id
         )
     ).one()
+    # SF-2 (HTTP): unlinked account with employee_id=None gets 200 [].
+    orig_emp_id, admin_membership.employee_id = admin_membership.employee_id, None
+    db.add(admin_membership)
+    db.commit()
+    unlinked_res = client.get(f"{base}/mine", headers=demo[2]["admin"])
+    assert unlinked_res.status_code == 200 and unlinked_res.json() == []
+    admin_membership.employee_id = orig_emp_id
+    db.add(admin_membership)
+    db.commit()
     foreign_emp_appeal.status = AppealStatus.UPHELD
     db.add(foreign_emp_appeal)
     db.flush()
@@ -573,6 +597,20 @@ def test_profile_disputed_count_includes_retired_unclaimed_capability_nere3003(
         name="已下线能力",
     )
     db.add(retired_cap)
+    # Newer retired version with same key must NOT override the appealed definition.
+    newer_schema = CapabilitySchemaVersion(
+        org_id=owner.org_id, version=1000, status=SchemaStatus.RETIRED
+    )
+    db.add(newer_schema)
+    db.flush()
+    db.add(
+        CapabilityDefinition(
+            org_id=owner.org_id,
+            schema_version_id=newer_schema.id,
+            key="retired_unclaimed_cap",
+            name="已改名新版本",
+        )
+    )
     db.flush()
     changed = db.get(ChangeItem, request.items[0].id)
     assert changed is not None
@@ -584,7 +622,11 @@ def test_profile_disputed_count_includes_retired_unclaimed_capability_nere3003(
     view = read_profile(db, owner, owner.employee_id)
     hit = next(i for i in view.items if i.capability.key == "retired_unclaimed_cap")
     assert (
-        view.counts.disputed >= 1 and hit.status == "disputed" and hit.retired is True
+        view.counts.disputed >= 1
+        and hit.status == "disputed"
+        and hit.retired is True
+        and hit.capability.id == retired_cap.id
+        and hit.capability.name == "已下线能力"
     )
     appeal_row.status = AppealStatus.UPHELD
     db.add(appeal_row)

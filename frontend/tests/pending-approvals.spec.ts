@@ -248,6 +248,37 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
     }),
   ).toHaveCount(0)
   expect(appealRequests).toEqual([])
+
+  // SF-8: manager's own profile shows appeals panel, disputed count/filter and link back.
+  const membershipRes = await page.request.get("/api/v1/users/me/memberships", {
+    headers: {
+      Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem("access_token"))}`,
+    },
+  })
+  const ownEmpId = (await membershipRes.json())[0].employee_id as string
+  await page.route(`**${base}/employees/${ownEmpId}/profile`, async (route) => {
+    const data = await (await route.fetch()).json()
+    if (data.items?.length) {
+      data.items[0].status = "disputed"
+      data.counts = { ...data.counts, disputed: 1 }
+    }
+    await route.fulfill({ json: data })
+  })
+  await open(page, "A", `/employees/${ownEmpId}`)
+  const ownPanel = page.getByTestId("own-profile-appeals-panel")
+  await expect(ownPanel).toContainText("我发起的申诉（1 条等企业管理员处理）")
+  await expect(ownPanel).toContainText("数据分析")
+  await expect(
+    ownPanel.getByRole("button", {
+      name: /批准|拒绝|裁决|维持原决定|允许重新提交/,
+    }),
+  ).toHaveCount(0)
+  const disputedChip = page.getByRole("button", { name: /申诉中\s*1/ })
+  await expect(disputedChip).toBeVisible()
+  await disputedChip.click()
+  await expect(page.getByText("申诉中").first()).toBeVisible()
+  await ownPanel.getByRole("link", { name: "查看申诉进度" }).click()
+  await expect(page).toHaveURL("/reviews?type=appeals")
 })
 
 test("审批抽屉提交：成功即移除并提示，失败保留现场且不误扣计数", async ({
