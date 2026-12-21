@@ -505,18 +505,19 @@ def test_list_my_appeals_isolation_ordering_and_routes_nere3003(
             OrgMembership.org_id == owner.org_id, OrgMembership.user_id == admin.user_id
         )
     ).one()
+    admin_emp_id = demo[1]["E12"].id
     admin_appeal = ReviewAppeal(
         org_id=owner.org_id,
         request_id=other_req.id,
         item_id=other_req.items[0].id,
-        employee_id=other_emp_id,
+        employee_id=admin_emp_id,
         reason="管理员本人申诉",
         status=AppealStatus.OPEN,
     )
     db.add(admin_appeal)
     prev_emp_id, admin_membership.employee_id = (
         admin_membership.employee_id,
-        other_emp_id,
+        admin_emp_id,
     )
     db.add(admin_membership)
     db.commit()
