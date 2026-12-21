@@ -126,7 +126,7 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
   request,
 }) => {
   test.setTimeout(90_000)
-  const { base, open } = await setupProjectManagers(request)
+  const { base, open, accounts } = await setupProjectManagers(request)
   const appealId = crypto.randomUUID()
   const appealRequests: string[] = []
   await page.route(`**${base}/appeals`, (route) => {
@@ -250,12 +250,7 @@ test("申诉深链：管理员进入复核，部门经理与普通员工受限�
   expect(appealRequests).toEqual([])
 
   // SF-8: manager's own profile shows appeals panel, disputed count/filter and link back.
-  const membershipRes = await page.request.get("/api/v1/users/me/memberships", {
-    headers: {
-      Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem("access_token"))}`,
-    },
-  })
-  const ownEmpId = (await membershipRes.json())[0].employee_id as string
+  const ownEmpId = accounts.find((a) => a.employee_code === "A")!.id
   await page.route(`**${base}/employees/${ownEmpId}/profile`, async (route) => {
     const data = await (await route.fetch()).json()
     if (data.items?.length) {
