@@ -35,7 +35,7 @@
 
 <a id="90秒演示"></a>
 
-https://github.com/user-attachments/assets/a8b68a20-c98e-41fc-9d96-9b8a639211af
+https://github.com/user-attachments/assets/259f9aed-11ed-45b3-a4e0-be70416a8f4a
 
 <p align="center"><em>项目又卡在哪儿了？关键人手够不够？临时变了怎么重排？——让知程来排。</em></p>
 
