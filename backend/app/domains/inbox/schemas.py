@@ -24,9 +24,12 @@ class InboxPublic(SQLModel):
     request_id: UUID | None
     question_id: UUID | None
     workload_request_id: UUID | None = None
-    extension_request_id: UUID | None = None
     target_type: InboxTargetType | None = None
     target_id: UUID | None = None
+    goal_id: UUID | None = None
+    # Viewer's open approval roles on a pending collab_patch to-do (False elsewhere).
+    is_self_consent: bool = False
+    is_manager_approval: bool = False
     message: str
     created_at: datetime
     read_at: datetime | None
@@ -73,24 +76,63 @@ class InboxWorkloadRequestDetail(SQLModel):
     reviewer_name: str | None = None
 
 
-class InboxExtensionRequestDetail(SQLModel):
-    request_id: UUID
-    status: CapacityRequestResultStatus
-    capability_name: str
-    before_due_date: date | None = None
-    requested_due_date: date
-    new_due_date: date | None = None
-    reason: str
-    decision_note: str | None = None
-    decided_at: datetime | None = None
-    reviewer_name: str | None = None
+class InboxCollabInvitationItem(SQLModel):
+    work_id: UUID | None = None
+    work_title: str
+    stage_index: int | None = None
+    stage_title: str | None = None
+    stage_goal: str | None = None
+    stage_start: date | None = None
+    stage_end: date | None = None
+    previous_window_start: date | None = None
+    previous_window_end: date | None = None
+    window_start: date | None = None
+    window_end: date | None = None
+    role_in_work: str = "execution"
+    days_per_week: float | None = None
+    allocation_percent: int | None = None
+    mentor_name: str | None = None
+    mentor_days_per_week: float | None = None
+    mentee_name: str | None = None
+    subject_employee_name: str | None = None
+    person_redacted: bool = False
+    # True only for the viewer's own commitment; never carries another employee id.
+    is_own: bool = False
+    # True for a commitment the patch only moves (shift); the write gate counts only
+    # upserted commitments against the self-reported load.
+    is_shift: bool = False
+
+
+class InboxCollabInvitationDetail(SQLModel):
+    patch_id: UUID
+    goal_id: UUID | None = None
+    goal_title: str
+    proposer_name: str
+    patch_status: str
+    fail_reason: str | None = None
+    can_decide: bool = False
+    is_self_consent: bool = False
+    is_manager_approval: bool = False
+    is_group: bool = False
+    allow_elastic: bool = False
+    my_decision: str | None = None
+    my_rejection_reason: str | None = None
+    items: list[InboxCollabInvitationItem] = Field(default_factory=list)
+    workload_unknown: bool = False
+    current_percent: int | None = None
+    current_days_per_week: float | None = None
+    added_days_per_week: float | None = None
+    after_percent: int | None = None
+    after_days_per_week: float | None = None
+    overloaded: bool = False
+    needs_sprint_quota: bool = False
 
 
 class InboxDetail(SQLModel):
     item: InboxPublic
     profile_request: InboxProfileRequestDetail | None = None
     workload_request: InboxWorkloadRequestDetail | None = None
-    extension_request: InboxExtensionRequestDetail | None = None
+    collab_invitation: InboxCollabInvitationDetail | None = None
 
 
 class InboxList(SQLModel):
@@ -106,6 +148,7 @@ class InboxReadAllInput(ToolInput):
     pending_only: bool = False
     unread_only: bool = False
     kind: InboxKind | None = None
+    notifications_only: bool = False
 
 
 class InboxReadAllResult(SQLModel):

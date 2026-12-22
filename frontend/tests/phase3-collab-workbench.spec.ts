@@ -3,919 +3,478 @@ import { networkInterfaces } from "node:os"
 import { expect, type Page, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
 import { expectChineseCopy, expectEnglishCopy, RAW_KEY_RE } from "./utils/copy"
+import { setupProjectManagers } from "./utils/projects"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
-const GRAPH_TERM_RE = /\b(WorldGraph|GraphPatch|RelationEdge|CommitmentEdge)\b/i
+const FORBIDDEN_RE =
+  /泳道|关键路径|临界虚线|调度指挥台|目标与协作|基线承诺|软预占|提交门|待确认补丁|脱敏|瓶颈识别|能力缺口|变更集|北极星|战略规划视角|swimlane|critical path|command center|soft reservation|commit gate|redacted|bottleneck|capability gap|changeset|north star/i
 
-const mondayUtc = (d = new Date()) => {
-  const utc = new Date(
-    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
-  )
-  utc.setUTCDate(utc.getUTCDate() - ((utc.getUTCDay() + 6) % 7))
-  return utc
-}
+const sseChunk = (delta: object, finish_reason: string) =>
+  `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\ndata: [DONE]\n\n`
 
-const addDays = (base: Date, days: number) =>
-  new Date(base.getTime() + days * 86_400_000).toISOString().slice(0, 10)
-
-async function assertCleanCopy(
+async function checkBilingualClean(
   page: Page,
-  locale: "zh-CN" | "en",
-  englishAllow: string[],
+  allowZh: string[],
+  allowEn: string[],
 ) {
-  // biome-ignore lint/performance/useDomNodeTextContent: Inspect visible rendered text so block boundaries stay separated.
-  const visible = await page.locator("body").innerText()
-  expect(visible).not.toMatch(GRAPH_TERM_RE)
-  expect(visible).not.toMatch(RAW_KEY_RE)
-  if (locale === "zh-CN") {
-    await expectChineseCopy(page, ["Review"])
-  } else {
-    await expectEnglishCopy(page, { allow: englishAllow })
+  const clean = async () => {
+    const txt = (await page.locator("body").textContent()) ?? ""
+    for (const re of [FORBIDDEN_RE, RAW_KEY_RE]) expect(txt).not.toMatch(re)
   }
+  const sw = async (loc: "en" | "zh-CN") =>
+    Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes("/users/me/preferences") && r.status() === 200,
+      ),
+      page.getByTestId(`language-switch-${loc}`).click(),
+    ])
+  await expectChineseCopy(page, allowZh)
+  await clean()
+  await sw("en")
+  await expectEnglishCopy(page, { allow: allowEn })
+  await clean()
+  await sw("zh-CN")
+  await expect(page.getByTestId("language-switch-zh-CN")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
 }
 
-test("Phase 3 双语与双可见性模式黄金闭环及 /capacity 零回归", async ({
+test("NERE-2530 golden flow 1: AI draft -> side-chat confirm & undo -> mentor toggle -> vacate_one reject/accept -> C4 4 surfaces", async ({
   page,
   request,
   baseURL,
 }) => {
   test.setTimeout(180_000)
-  page.setDefaultTimeout(10_000)
-
-  const password = "synthetic-collab-password-2026"
-  const post = async (url: string, data: object, token?: string) => {
-    const res = await request.post(url, {
+  page.setDefaultTimeout(12_000)
+  const setup = await setupProjectManagers(request)
+  const { base, adminToken, accounts, open } = setup
+  const api = async (
+    method: string,
+    path: string,
+    token: string,
+    data?: object,
+  ) => {
+    const r = await request.fetch(`${base}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}` },
       data,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
-    expect(res.ok(), `POST ${url} -> HTTP ${res.status()}`).toBeTruthy()
-    return res.json()
+    expect(r.ok(), `${method} ${path} -> ${r.status()}`).toBeTruthy()
+    return r.json()
   }
 
-  const setup = await post("/api/v1/private/setup-tokens", {
-    purpose: "new_org",
+  await api("PUT", "/collab/settings", adminToken, {
+    visibility_mode: "open",
+    approval_mode: "direct_consent",
   })
-  const admin = await post("/api/v1/setup/initialize", {
-    token: setup.token,
-    org_name: "协作演示企业",
-    admin_username: `e2e-leader-${crypto.randomUUID()}@example.com`,
-    admin_password: password,
-  })
-  const base = `/api/v1/orgs/${admin.org_id}`
-  const adminHeaders = { Authorization: `Bearer ${admin.access_token}` }
-
-  const people = [
-    ["A1", "产品甲", "产品部", ""],
-    ["MB", "研发主管", "研发部", ""],
-    ["B1", "研发乙", "研发部", "MB"],
-    ["B2", "研发丙", "研发部", "MB"],
-  ] as const
-  const roster = await request.post(`${base}/roster/imports`, {
-    headers: adminHeaders,
-    multipart: {
-      file: {
-        name: "roster.csv",
-        mimeType: "text/csv",
-        buffer: Buffer.from(
-          `工号,姓名,部门,上级工号,邮箱\n${people.map((r) => `${r.join(",")},emp-${crypto.randomUUID()}@example.com`).join("\n")}\n`,
-        ),
-      },
-    },
-  })
-  expect(
-    roster.ok(),
-    `POST roster/imports -> HTTP ${roster.status()}`,
-  ).toBeTruthy()
-  const preview = await roster.json()
-  await post(
-    `${base}/roster/imports/${preview.id}/apply`,
-    { base_revision: preview.base_revision },
-    admin.access_token,
+  const [empA, empB, empC, empD] = ["A", "B", "C", "D"].map(
+    (c) => (accounts as EmployeeAccount[]).find((a) => a.employee_code === c)!,
   )
+  await api("POST", "/role-grants", adminToken, {
+    user_id: empA.account!.user_id,
+    role: "dept_manager",
+    department_id: setup.departments.C,
+  })
+  await api("POST", `/employees/${empD.id}/profile/direct-edits`, adminToken, {
+    base_revision: null,
+    items: [
+      {
+        op: "add",
+        capability_key: "delivery",
+        statement: "主导跨系统交付",
+        level: "routine",
+      },
+    ],
+  })
 
-  await post(
-    `${base}/capabilities/versions`,
-    {
-      expected_version: 0,
-      definitions: [
-        {
-          key: "delivery",
-          name: "交付能力",
-          category: "工程",
-          description: "跨部门交付与联调能力",
-          level_rubric: {
-            levels: [
+  const d0 = new Date()
+  d0.setUTCDate(d0.getUTCDate() + ((8 - d0.getUTCDay()) % 7 || 7))
+  const startIso = d0.toISOString().slice(0, 10)
+  const endIso = new Date(d0.getTime() + 11 * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  let capturedGoalId = ""
+  const llm = createServer(async (req, res) => {
+    let raw = ""
+    for await (const ch of req) raw += ch
+    const msgs = JSON.parse(raw).messages as {
+      role: string
+      content?: string | { text?: string }[]
+    }[]
+    const li = msgs.map((m) => m.role).lastIndexOf("user")
+    const uc = msgs[li]?.content
+    const txt = Array.isArray(uc)
+      ? uc.map((p) => p.text ?? "").join(" ")
+      : String(uc ?? "")
+    const tools = msgs.slice(li + 1).filter((m) => m.role === "tool")
+    try {
+      const toolOut = JSON.parse(String(tools[0]?.content ?? "{}"))
+      if (toolOut.goal_id && toolOut.title !== "助手联动草稿")
+        capturedGoalId = toolOut.goal_id
+    } catch {}
+    res.writeHead(200, { "Content-Type": "text/event-stream" })
+    if (tools.length)
+      return void res.end(
+        sseChunk(
+          { role: "assistant", content: "已按要求生成或调整计划。" },
+          "stop",
+        ),
+      )
+    const sendTool = (id: string, args: object) =>
+      res.end(
+        sseChunk(
+          {
+            role: "assistant",
+            content: null,
+            tool_calls: [
               {
-                key: "routine",
-                label: "独立完成",
-                description: "独立完成交付",
-              },
-              {
-                key: "advanced",
-                label: "复杂攻坚",
-                description: "统筹复杂协作",
+                index: 0,
+                id,
+                type: "function",
+                function: {
+                  name: "plan_canvas_ai",
+                  arguments: JSON.stringify(args),
+                },
               },
             ],
           },
-        },
-      ],
-    },
-    admin.access_token,
-  )
-
-  expect(
-    (
-      await request.post(`${base}/accounts/issue`, {
-        headers: adminHeaders,
-        data: {},
-      })
-    ).ok(),
-  ).toBeTruthy()
-
-  const accounts: EmployeeAccount[] = (
-    await (
-      await request.get(`${base}/accounts`, { headers: adminHeaders })
-    ).json()
-  ).data
-  const empA = accounts.find((r) => r.employee_code === "A1")!
-  const mgrB = accounts.find((r) => r.employee_code === "MB")!
-  const empB1 = accounts.find((r) => r.employee_code === "B1")!
-  const empB2 = accounts.find((r) => r.employee_code === "B2")!
-
-  await post(
-    `${base}/role-grants`,
-    {
-      user_id: mgrB.account!.user_id,
-      role: "dept_manager",
-      department_id: mgrB.department!.id,
-    },
-    admin.access_token,
-  )
-
-  for (const person of [empB1, empB2]) {
-    await post(
-      `${base}/employees/${person.id}/profile/direct-edits`,
-      {
-        base_revision: null,
-        items: [
+          "tool_calls",
+        ),
+      )
+    const mkW = (title: string, allocation_percent: number, extra = {}) => ({
+      title,
+      window_start: startIso,
+      window_end: endIso,
+      allocation_percent,
+      ...extra,
+    })
+    if (txt.includes("助手联动草稿")) {
+      return void sendTool("draft-bot-1", {
+        action: "draft_staged_plan",
+        title: "助手联动草稿",
+        description: "来自助手起草",
+        target_start: startIso,
+        target_end: endIso,
+        stages: [
           {
-            op: "add",
-            capability_key: "delivery",
-            statement: "主导跨系统联调与交付",
-            level: "routine",
+            title: "调研阶段",
+            window_start: startIso,
+            window_end: endIso,
+            works: [mkW("需求梳理", 20)],
           },
         ],
-      },
-      admin.access_token,
-    )
-  }
-
-  const tokens = new Map<string, string>()
-  for (const account of [empA, empB1, empB2, mgrB]) {
-    const reset = await post(
-      `${base}/accounts/${account.account!.user_id}/reset-password`,
-      {},
-      admin.access_token,
-    )
-    const login = await request.post("/api/v1/login/access-token", {
-      form: { username: reset.username, password: reset.initial_password },
-    })
-    expect(login.ok()).toBeTruthy()
-    const changed = await request.patch("/api/v1/users/me/password", {
-      headers: { Authorization: `Bearer ${(await login.json()).access_token}` },
-      data: {
-        current_password: reset.initial_password,
-        new_password: password,
-      },
-    })
-    expect(changed.ok()).toBeTruthy()
-    tokens.set(account.employee_code!, (await changed.json()).access_token)
-  }
-
-  const signIn = async (token: string) => {
-    await page.goto("/login")
-    await page.evaluate(
-      ({ token, orgId }) => {
-        localStorage.setItem("access_token", token)
-        localStorage.setItem("current_org_id", orgId)
-      },
-      { token, orgId: admin.org_id },
-    )
-  }
-  const proposeFor = (gid: string, note: string, ops: object[]) =>
-    post(
-      `${base}/collab/patches`,
-      { goal_id: gid, kind: "propose", note, ops },
-      tokens.get("A1"),
-    )
-  const submitUiInvite = async (opts: {
-    work: string
-    person: string
-    role: string
-    start: string
-    end: string
-    allocation: string
-    elastic?: boolean
-    note: string
-  }) => {
-    await page.getByRole("button", { name: "邀请协作成员" }).click()
-    const drawer = page.getByRole("dialog", { name: "邀请协作成员" })
-    await drawer.getByLabel("选择工作项").selectOption({ label: opts.work })
-    await expect(drawer.getByLabel("协作成员")).toBeEnabled()
-    await drawer.getByLabel("协作成员").selectOption({ label: opts.person })
-    await drawer.getByLabel("协作角色").selectOption({ label: opts.role })
-    await drawer.getByLabel("开始日期").fill(opts.start)
-    await drawer.getByLabel("结束日期").fill(opts.end)
-    await drawer.getByLabel("投入比例（%）").fill(opts.allocation)
-    if (opts.elastic) {
-      await drawer.getByLabel("使用 30% 弹性配额").check()
+      })
     }
-    await drawer.getByLabel("补充说明").fill(opts.note)
-    await drawer.getByRole("button", { name: "发送协作邀请" }).click()
-    await expect(drawer).toHaveCount(0)
-  }
-
-  // 1. Admin enables collaboration in /admin/rules and switches visibility/approval modes.
-  await signIn(admin.access_token)
-  await page.goto("/admin/rules?tab=capacity")
-  const capForm = page.getByRole("form", { name: "负荷与需求规则" })
-  const collabForm = page.getByRole("form", { name: "协作可见范围与确认策略" })
-  const summary = page.getByRole("region", { name: "当前生效摘要" })
-
-  await capForm.getByRole("checkbox", { name: "启用规划与负荷功能" }).check()
-  await capForm.getByRole("button", { name: "保存设置" }).click()
-  await expect(summary).toContainText("已启用")
-
-  await collabForm.getByLabel("跨部门可见范围").click()
-  await page.getByRole("option", { name: /开放透明/ }).click()
-  await collabForm.getByLabel("协作确认方式").click()
-  await page.getByRole("option", { name: /员工本人直签/ }).click()
-  await collabForm.getByRole("button", { name: "保存协作策略" }).click()
-  await expect(collabForm.getByRole("status")).toContainText("协作策略已保存")
-  await expect(summary).toContainText("开放透明")
-  await expect(summary).toContainText("员工本人直签")
-
-  await collabForm.getByLabel("跨部门可见范围").click()
-  await page.getByRole("option", { name: /部门隔离/ }).click()
-  await collabForm.getByRole("button", { name: "保存协作策略" }).click()
-  await expect(collabForm.getByRole("status")).toContainText("协作策略已保存")
-  await expect(summary).toContainText("部门隔离")
-
-  // 2. Manual Goal + Work creation in /collab (no department required), 3 views + read-only RT simulation.
-  const mon0 = mondayUtc()
-  const goalStart = addDays(mon0, 0)
-  const goalEnd = addDays(mon0, 13)
-  const w1Start = addDays(mon0, 0)
-  const w1End = addDays(mon0, 4)
-  const w2Start = addDays(mon0, 5)
-  const w2End = addDays(mon0, 9)
-
-  const weeksRes = await request.put(`${base}/capacity/weeks`, {
-    headers: { Authorization: `Bearer ${tokens.get("MB")}` },
-    data: {
-      items: [empB1, empB2].map((e) => ({
-        employee_id: e.id,
-        other_percent: 0,
-      })),
-      start_week: addDays(mon0, 0),
-      end_week: addDays(mon0, 14),
-    },
-  })
-  expect(
-    weeksRes.ok(),
-    `PUT capacity/weeks -> HTTP ${weeksRes.status()}`,
-  ).toBeTruthy()
-
-  await signIn(tokens.get("A1")!)
-  await page.goto("/collab")
-  // Workload global view is directly accessible before any goal exists.
-  await page.getByRole("tab", { name: "负荷" }).click()
-  await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
-  await expect(
-    page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
-  ).toBeVisible()
-  await expect(page.getByRole("button", { name: "企业全局" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  )
-  await expect(page.getByRole("button", { name: "当前目标" })).toBeDisabled()
-  await page.getByRole("tab", { name: "排期" }).click()
-
-  await page.getByRole("button", { name: "新建目标" }).click()
-  const goalDrawer = page.getByRole("dialog", { name: "新建目标" })
-  await goalDrawer.getByLabel("目标名称").fill("跨部门联合发布")
-  await goalDrawer.getByLabel("目标说明").fill("不指定部门手工创建")
-  await goalDrawer.getByLabel("开始日期").fill(goalStart)
-  await goalDrawer.getByLabel("结束日期").fill(goalEnd)
-  await goalDrawer.getByRole("button", { name: "创建目标" }).click()
-  await expect(goalDrawer).toHaveCount(0)
-  await expect(
-    page.getByRole("heading", { name: "跨部门联合发布" }),
-  ).toBeVisible()
-
-  await page.getByRole("button", { name: "添加工作项" }).click()
-  const workDrawer = page.getByRole("dialog", { name: "添加工作项" })
-  await workDrawer.getByLabel("工作项名称").fill("接口方案设计")
-  await workDrawer.getByLabel("交付物说明").fill("接口契约文档")
-  await workDrawer.getByLabel("协作类型").click()
-  await page.getByRole("option", { name: "联合共创" }).click()
-  await workDrawer.getByLabel("开始日期").fill(w1Start)
-  await workDrawer.getByLabel("结束日期").fill(w1End)
-  await workDrawer.getByLabel("所需人数").fill("1")
-  await workDrawer.getByLabel("投入比例（%）").fill("30")
-  await workDrawer.getByLabel("补充说明").fill("手工创建")
-  await workDrawer.getByRole("button", { name: "提交工作项" }).click()
-  await expect(workDrawer).toHaveCount(0)
-  await expect(page.getByText("接口方案设计")).toBeVisible()
-
-  const goalId = new URL(page.url()).searchParams.get("goal")!
-  expect(goalId).toBeTruthy()
-  const detailRes = await request.get(`${base}/collab/goals/${goalId}`, {
-    headers: { Authorization: `Bearer ${tokens.get("A1")}` },
-  })
-  expect(detailRes.ok()).toBeTruthy()
-  const work1Id = (await detailRes.json()).works[0].id as string
-
-  const work2Id = crypto.randomUUID()
-  await proposeFor(goalId, "补充联调工作与依赖", [
-    {
-      op: "add_work",
-      work: {
-        work_id: work2Id,
-        goal_id: goalId,
-        title: "联调集成测试",
-        deliverable: "联调验收报告",
-        window_start: w2Start,
-        window_end: w2End,
-        work_kind: "execution",
-        headcount: 1,
-        allocation_percent: 80,
-        required_capabilities: [
-          { key: "delivery", minimum_level: "routine", required: true },
-        ],
-      },
-    },
-    {
-      op: "add_relation",
-      relation: {
-        relation_id: crypto.randomUUID(),
-        relation_type: "work_dependency",
-        source_id: work1Id,
-        target_id: work2Id,
-        kind: "finish_to_start",
-      },
-    },
-  ])
-
-  // Second Goal competing for the same "delivery" capability across w2Start..w2End (CB6).
-  await page.getByRole("button", { name: "新建目标" }).click()
-  const goal2Drawer = page.getByRole("dialog", { name: "新建目标" })
-  await goal2Drawer.getByLabel("目标名称").fill("全球合规冲刺")
-  await goal2Drawer.getByLabel("目标说明").fill("跨目标产能竞争验证")
-  await goal2Drawer.getByLabel("开始日期").fill(w2Start)
-  await goal2Drawer.getByLabel("结束日期").fill(w2End)
-  await goal2Drawer.getByRole("button", { name: "创建目标" }).click()
-  await expect(goal2Drawer).toHaveCount(0)
-  const goal2Id = new URL(page.url()).searchParams.get("goal")!
-  expect(goal2Id && goal2Id !== goalId).toBeTruthy()
-  await proposeFor(goal2Id, "新增合规基线梳理工作", [
-    {
-      op: "add_work",
-      work: {
-        work_id: crypto.randomUUID(),
-        goal_id: goal2Id,
-        title: "合规基线梳理",
-        deliverable: "合规清单",
-        window_start: w2Start,
-        window_end: w2End,
-        work_kind: "execution",
-        headcount: 1,
-        allocation_percent: 80,
-        required_capabilities: [
-          { key: "delivery", minimum_level: "routine", required: true },
-        ],
-      },
-    },
-  ])
-
-  // Manager B submits regular UI collaboration invitations (+ rejection candidate).
-  await signIn(tokens.get("MB")!)
-  await page.goto(`/collab?goal=${goalId}`)
-  await submitUiInvite({
-    work: "接口方案设计",
-    person: "研发乙",
-    role: "联合共创",
-    start: w1Start,
-    end: w1End,
-    allocation: "30",
-    note: "邀请研发乙协同方案设计",
-  })
-  await submitUiInvite({
-    work: "联调集成测试",
-    person: "研发乙",
-    role: "独立负责",
-    start: w2Start,
-    end: w2End,
-    allocation: "30",
-    note: "邀请研发乙负责联调测试",
-  })
-  await submitUiInvite({
-    work: "接口方案设计",
-    person: "研发丙",
-    role: "指导 Review",
-    start: w1Start,
-    end: w1End,
-    allocation: "10",
-    note: "备选评审邀请",
-  })
-
-  // Verify 3 tabs render and read-only RT delay simulation does not mutate backend schedule.
-  await signIn(tokens.get("A1")!)
-  await page.goto(`/collab?goal=${goalId}`)
-  await expect(page.getByText("联调集成测试")).toBeVisible()
-  await page.getByRole("tab", { name: "负荷" }).click()
-  await expect(page.getByText("能力维度产能瓶颈")).toBeVisible()
-  await page.getByRole("tab", { name: "依赖与影响" }).click()
-  await expect(page.getByText("逻辑关键路径")).toBeVisible()
-  await expect(page.getByText("资源受限关键路径")).toBeVisible()
-
-  await page.getByLabel("选择工作项").click()
-  await page.getByRole("option", { name: "接口方案设计" }).click()
-  await page.getByLabel("延期天数").fill("3")
-  await page.getByRole("button", { name: "推演影响" }).click()
-  await expect(page.getByText("最大级联延期：3 天")).toBeVisible()
-  await expect(page.getByText(/联调集成测试：总顺延 3 天/)).toBeVisible()
-  await expect(
-    page.getByText(/接口方案设计：总顺延 3 天（其中直接延期 3 天）/),
-  ).toBeVisible()
-  await expect(page.getByText("目标交付日变化：")).toBeVisible()
-  await expect(
-    page.getByText("新增逻辑阻塞链：接口方案设计 → 联调集成测试", {
-      exact: true,
-    }),
-  ).toBeVisible()
-
-  await page.reload()
-  await expect(page.getByText("最大级联延期：3 天")).toHaveCount(0)
-  await page.getByRole("tab", { name: "排期" }).click()
-  await expect(page.getByText(`${w1Start} 至 ${w1End}`)).toBeVisible()
-  await expect(page.getByText(`${w2Start} 至 ${w2End}`)).toBeVisible()
-
-  // 3. Approval fact verification (CB4), elastic quota (CB7), & private-reason rejection flow.
-  const b1Summary1 = `邀请 研发乙 参与「接口方案设计」（联合共创 · 投入 30% · ${w1Start} 至 ${w1End}）`
-  const b1Summary2 = `邀请 研发乙 参与「联调集成测试」（独立负责 · 投入 30% · ${w2Start} 至 ${w2End}）`
-  const b2RejectSummary = `邀请 研发丙 参与「接口方案设计」（指导 Review · 投入 10% · ${w1Start} 至 ${w1End}）`
-  const b2ElasticSummary = `邀请 研发丙 参与「接口方案设计」（独立负责 · 投入 80% · ${w1Start} 至 ${w1End}）`
-
-  await signIn(tokens.get("B1")!)
-  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  for (const summaryText of [b1Summary1, b1Summary2]) {
-    const card = page.locator("[data-patch-id]", { hasText: summaryText })
-    await expect(card).toBeVisible()
-    await card.getByRole("button", { name: "同意" }).click()
-    await expect(card).toContainText("本人确认（研发乙）：已同意")
-  }
-
-  await signIn(tokens.get("B2")!)
-  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const rejectCard = page.locator("[data-patch-id]", {
-    hasText: b2RejectSummary,
-  })
-  await expect(rejectCard).toBeVisible()
-  await rejectCard.getByRole("button", { name: "拒绝" }).click()
-  await expect(
-    rejectCard.getByText("拒绝理由仅本人可见，不会写入画像或用于考核"),
-  ).toBeVisible()
-  const privateReason = "下周已有专项保障安排"
-  await rejectCard.locator("textarea").fill(privateReason)
-  await rejectCard.getByRole("button", { name: "确认拒绝" }).click()
-  await expect(rejectCard).toContainText(`我的拒绝理由：${privateReason}`)
-
-  // Goal owner (A1) in department_scoped mode sees redacted cross-department proposals, "未达成" without private reason, and approves regular invites.
-  await signIn(tokens.get("A1")!)
-  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const a1RejectCard = page
-    .locator("[data-patch-id]", { hasText: "未达成" })
-    .filter({ hasText: "接口方案设计" })
-  await expect(a1RejectCard).toContainText("未生效")
-  await expect(page.locator("body")).not.toContainText(privateReason)
-  const pendingCards = page
-    .locator("section", { hasText: "待我确认的协作提议" })
-    .locator("[data-patch-id]")
-  await expect(pendingCards).toHaveCount(2)
-  for (let i = 0; i < 2; i++) {
-    await pendingCards.first().getByRole("button", { name: "同意" }).click()
-    await expect(pendingCards).toHaveCount(1 - i)
-  }
-  await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
-
-  // Add person_collaboration relation (empA -> empB1) before elastic 80% commitment so non-elastic validation stays within regular cap.
-  const relPatch = await post(
-    `${base}/collab/patches`,
-    {
-      goal_id: goalId,
-      kind: "propose",
-      note: "建立产品甲与研发乙结对关系",
-      ops: [
-        {
-          op: "add_relation",
-          relation: {
-            relation_id: crypto.randomUUID(),
-            relation_type: "person_collaboration",
-            source_id: empA.id,
-            target_id: empB1.id,
-            kind: "co_create",
-            work_id: work1Id,
+    if (txt.includes("起草")) {
+      return void sendTool("draft-1", {
+        action: "draft_staged_plan",
+        title: "AI采购协作试点",
+        description: "跨部门试点",
+        target_start: startIso,
+        target_end: endIso,
+        stages: [
+          {
+            title: "阶段一",
+            window_start: startIso,
+            window_end: endIso,
+            works: [
+              mkW("接口联调", 40, {
+                required_capabilities: [{ key: "delivery" }],
+              }),
+              mkW("后端开发", 40),
+            ],
           },
-        },
-      ],
-    },
-    admin.access_token,
-  )
-  await post(
-    `${base}/collab/patches/${relPatch.id}/decide`,
-    { decision: "approved" },
-    tokens.get("A1"),
-  )
-  await post(
-    `${base}/collab/patches/${relPatch.id}/decide`,
-    { decision: "approved" },
-    tokens.get("B1"),
-  )
-
-  // CB7: Manager B submits 80% elastic invitation via UI, B2 and A1 approve with elastic pass-through.
-  await signIn(tokens.get("MB")!)
-  await page.goto(`/collab?goal=${goalId}`)
-  await submitUiInvite({
-    work: "接口方案设计",
-    person: "研发丙",
-    role: "独立负责",
-    start: w1Start,
-    end: w1End,
-    allocation: "80",
-    elastic: true,
-    note: "弹性配额攻坚邀请",
-  })
-
-  await signIn(tokens.get("B2")!)
-  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const elasticCard = page.locator("[data-patch-id]", {
-    hasText: b2ElasticSummary,
-  })
-  await expect(elasticCard).toBeVisible()
-  await expect(elasticCard).toContainText("使用 30% 弹性配额")
-  await expect(elasticCard).toContainText("本方案将动用 30% 弹性配额")
-  await elasticCard.getByRole("button", { name: "同意" }).click()
-  await expect(elasticCard).toContainText("本人确认（研发丙）：已同意")
-
-  await signIn(tokens.get("A1")!)
-  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  await expect(pendingCards).toHaveCount(1)
-  await expect(
-    pendingCards.filter({ hasText: "使用 30% 弹性配额" }),
-  ).toHaveCount(1)
-  await pendingCards.first().getByRole("button", { name: "同意" }).click()
-  await expect(page.getByText("暂无待你确认的协作提议。")).toBeVisible()
-  await expect(
-    page
-      .locator("section", { hasText: "本目标其他协作记录" })
-      .locator("[data-patch-id]", { hasText: "已生效" }),
-  ).toHaveCount(4)
-
-  // 4. Dual visibility modes (department_scoped redacted vs open visible) across all 3 views.
-  const assertNoDeptBLeak = async () => {
-    const body = page.locator("body")
-    for (const secret of ["研发乙", "研发丙", "研发主管", empB1.id, empB2.id]) {
-      await expect(body).not.toContainText(secret)
+        ],
+      })
     }
-  }
-
-  await page.getByRole("tab", { name: "排期" }).click()
-  await expect(page.getByText("跨部门成员（已脱敏）").first()).toBeVisible()
-  await expect(
-    page.getByText("跨部门协作者阶段（明细已隐藏）").first(),
-  ).toBeVisible()
-  await expect(page.getByText("总计：跨部门详情已脱敏")).toBeVisible()
-  await assertNoDeptBLeak()
-
-  await page.getByRole("tab", { name: "负荷" }).click()
-  await expect(page.getByText("部分跨部门汇总已按策略隐藏")).toBeVisible()
-  await expect(page.getByText("已按范围隐藏").first()).toBeVisible()
-  await expect(page.getByText("交付能力：已按范围隐藏")).toBeVisible()
-  await assertNoDeptBLeak()
-  // C3: Switching to enterprise-wide global view in department_scoped mode still leaks zero cross-department names/IDs.
-  await page.getByRole("button", { name: "企业全局" }).click()
-  await expect(page.getByRole("button", { name: "企业全局" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  )
-  await expect(page.getByText("交付能力：已按范围隐藏")).toBeVisible()
-  await assertNoDeptBLeak()
-
-  await page.getByRole("tab", { name: "依赖与影响" }).click()
-  await expect(
-    page.getByText("接口方案设计 → 联调集成测试").first(),
-  ).toBeVisible()
-  await expect(page.getByText("产品甲 → 跨部门成员（已脱敏）")).toBeVisible()
-  await expect(page.getByText("跨部门负荷已脱敏")).toBeVisible()
-  await assertNoDeptBLeak()
-
-  // Switch org visibility_mode to "open" and verify cross-department details & CB6 global bottleneck become visible.
-  const openRes = await request.put(`${base}/collab/settings`, {
-    headers: adminHeaders,
-    data: { visibility_mode: "open", approval_mode: "direct_consent" },
-  })
-  expect(
-    openRes.ok(),
-    `PUT collab/settings -> HTTP ${openRes.status()}`,
-  ).toBeTruthy()
-
-  await page.goto(`/collab?goal=${goalId}&tab=schedule`)
-  await expect(page.getByText("研发乙").first()).toBeVisible()
-  await expect(page.getByText("总计：跨部门详情已脱敏")).toHaveCount(0)
-
-  await page.getByRole("tab", { name: "负荷" }).click()
-  await expect(page.getByText("当前目标投入：")).toBeVisible()
-  await expect(
-    page.getByText("统计口径：企业全局（跨全部协作目标）").first(),
-  ).toBeVisible()
-  await expect(
-    page.getByText(
-      "需求 320 百分点·周 · 可用 280 百分点·周 · 缺口 40 百分点·周",
-    ),
-  ).toBeVisible()
-  await expect(page.getByText("存在缺口").first()).toBeVisible()
-  await page.getByRole("button", { name: "企业全局" }).click()
-  await expect(page.getByText("全局协作投入：")).toBeVisible()
-  await expect(page.getByText("研发乙").first()).toBeVisible()
-  await expect(page.getByText("研发丙").first()).toBeVisible()
-  await expect(page.getByText("已按范围隐藏")).toHaveCount(0)
-  await page.getByRole("button", { name: "当前目标" }).click()
-
-  await page.getByRole("tab", { name: "依赖与影响" }).click()
-  await expect(page.getByText("产品甲 → 研发乙")).toBeVisible()
-  await expect(page.getByText("60% / 上限 70%")).toBeVisible()
-  await expect(page.getByText("跨部门负荷已脱敏")).toHaveCount(0)
-
-  // 5. Bilingual zh-CN <-> en across all 4 tabs with zero raw i18n keys and zero internal graph terms.
-  const englishAllow = [
-    "Review",
-    "协作演示企业",
-    "跨部门联合发布",
-    "不指定部门手工创建",
-    "接口方案设计",
-    "接口契约文档",
-    "联调集成测试",
-    "联调验收报告",
-    "全球合规冲刺",
-    "合规基线梳理",
-    "手工创建",
-    "补充联调工作与依赖",
-    "邀请研发乙协同方案设计",
-    "邀请研发乙负责联调测试",
-    "弹性配额攻坚邀请",
-    "建立产品甲与研发乙结对关系",
-    "备选评审邀请",
-    "产品甲",
-    "研发主管",
-    "研发乙",
-    "研发丙",
-    "交付能力",
-    "协",
-    "产",
-    "研",
-  ]
-  for (const [tabName, marker] of [
-    ["排期", "预计交付日："],
-    ["负荷", "能力维度产能瓶颈"],
-    ["依赖与影响", "延期影响推演"],
-    ["待确认", "我发起的协作提议"],
-  ] as const) {
-    await page.getByRole("tab", { name: tabName }).click()
-    await expect(page.getByText(marker).first()).toBeVisible()
-    await assertCleanCopy(page, "zh-CN", englishAllow)
-  }
-
-  await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/api/v1/users/me/preferences") &&
-        res.request().method() === "PATCH" &&
-        res.ok(),
-    ),
-    page.getByTestId("language-switch-en").click(),
-  ])
-  await expect(page.locator("html")).toHaveAttribute("lang", "en")
-  await expect(page).toHaveTitle("Goals & Collab - OrgPace")
-
-  for (const [tabName, marker] of [
-    ["Schedule", "Projected delivery:"],
-    ["Workload", "Capability Bottleneck Summary"],
-    ["Dependency", "Delay Impact Simulation"],
-    ["Confirmations", "Proposed by Me"],
-  ] as const) {
-    await page.getByRole("tab", { name: tabName }).click()
-    await expect(page.getByText(marker).first()).toBeVisible()
-    await assertCleanCopy(page, "en", englishAllow)
-  }
-
-  await Promise.all([
-    page.waitForResponse(
-      (res) =>
-        res.url().includes("/api/v1/users/me/preferences") &&
-        res.request().method() === "PATCH" &&
-        res.ok(),
-    ),
-    page.getByTestId("language-switch-zh-CN").click(),
-  ])
-  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN")
-
-  // 6. Reporting manager marks commitment completed and immediately submits completion feedback (CB8).
-  await signIn(tokens.get("MB")!)
-  await page.goto(`/collab?goal=${goalId}&tab=approvals`)
-  const cmtCard = page.locator("[data-commitment-id]", {
-    hasText: "研发乙 · 联调集成测试",
-  })
-  await expect(cmtCard).toBeVisible()
-  await cmtCard.getByRole("button", { name: "标记完工" }).click()
-  await expect(cmtCard.getByRole("button", { name: "标记完工" })).toHaveCount(0)
-  const fbBtn = cmtCard.getByRole("button", { name: "填写完工反馈" })
-  await expect(fbBtn).toBeVisible()
-  await fbBtn.click()
-  await cmtCard
-    .locator("textarea")
-    .fill("交付联调按期高质量完成，跨部门协作沟通顺畅，产研对齐及时。")
-  await expect(cmtCard.getByLabel("交付能力")).toBeChecked()
-  await cmtCard.getByRole("button", { name: "提交反馈" }).click()
-  await expect(cmtCard).toContainText("已提交完工反馈")
-
-  // 6b. R2-B1: Bot draft deep-link in department_scoped mode previews & submits cleanly with zero leak.
-  const [mbTok, a1Tok] = [tokens.get("MB")!, tokens.get("A1")!]
-  const tx = async (
-    m: "get" | "put" | "post",
-    u: string,
-    k: string,
-    d?: object,
-  ) => {
-    const r = await request[m](u, {
-      headers: { Authorization: `Bearer ${k}` },
-      data: d,
+    const gid = capturedGoalId || (txt.match(/[0-9a-f-]{36}/i)?.[0] ?? "")
+    sendTool("chg-1", {
+      action: "propose_plan_changes",
+      goal_id: gid,
+      summary: "新增集成验证",
+      upsert_works: [{ stage_index: 1, ...mkW("集成验证", 20) }],
     })
-    expect(r.ok(), u).toBeTruthy()
-    return r.text()
-  }
-  const item = {
-    op: "modify",
-    capability_key: "delivery",
-    statement: "自述",
-    owner_statement: "独立证据",
-    level: "routine",
-  }
-  for (const k of [tokens.get("B1")!, tokens.get("B2")!]) {
-    const s = await post(`${base}/me/requests`, { items: [item] }, k)
-    const p = JSON.parse(
-      await tx("get", `${base}/me/requests/${s.id}/preview`, k),
-    )
-    const b = {
-      revision: s.revision,
-      base_revision: s.base_revision,
-      policy_version: p.policy_version,
-    }
-    const sb = await post(`${base}/me/requests/${s.id}/submit`, b, k)
-    const rv = JSON.parse(await tx("get", `${base}/reviews/${sb.id}`, mbTok))
-    const dc = [{ item_id: rv.items[0].after.id, decision: "approved" }]
-    await post(
-      `${base}/reviews/${sb.id}/decisions`,
-      { revision: rv.revision, decisions: dc, comment: "复核" },
-      mbTok,
-    )
-  }
-  await tx("put", `${base}/collab/settings`, admin.access_token, {
-    visibility_mode: "department_scoped",
-    approval_mode: "direct_consent",
-  })
-  const wid = JSON.parse(
-    await tx("get", `${base}/collab/goals/${goal2Id}`, a1Tok),
-  ).works[0].id as string
-  const sec = [empB1.id, empB2.id, "研发乙", "研发丙", "collab_draft_payloads"]
-  const noLeak = (s: string) => {
-    for (const k of sec) expect(s).not.toContain(k)
-  }
-  const ops = [empB1.id, empB2.id].map((p) => ({
-    op: "upsert_commitment",
-    commitment: {
-      commitment_id: crypto.randomUUID(),
-      person_id: p,
-      work_id: wid,
-      allocation_percent: 20,
-      start_date: addDays(mon0, 7),
-      end_date: w2End,
-      role_in_work: "execution",
-    },
-  }))
-  const fnArgs = JSON.stringify({
-    function: "submit_patch_for_confirmation",
-    arguments: {
-      goal_id: goal2Id,
-      note: "跨部门草稿",
-      allow_elastic: true,
-      ops,
-    },
-  })
-  const llm = createServer(async (req, res) => {
-    let raw = ""
-    for await (const c of req) raw += c
-    const done = JSON.parse(raw).messages.at(-1).role === "tool"
-    const tc = [
-      {
-        index: 0,
-        id: "c1",
-        type: "function",
-        function: { name: "coordination", arguments: fnArgs },
-      },
-    ]
-    const delta = done
-      ? { role: "assistant", content: "ok" }
-      : { role: "assistant", tool_calls: tc }
-    const ch = {
-      id: "cd",
-      object: "chat.completion.chunk",
-      choices: [
-        { index: 0, delta, finish_reason: done ? "stop" : "tool_calls" },
-      ],
-    }
-    res.writeHead(200, { "Content-Type": "text/event-stream" })
-    res.end(`data: ${JSON.stringify(ch)}\n\ndata: [DONE]\n\n`)
   })
   await new Promise<void>((r) => llm.listen(0, "0.0.0.0", r))
   try {
-    const addr = llm.address()
-    if (!addr || typeof addr === "string") throw new Error("Missing LLM addr")
+    const addr = llm.address() as { port: number }
     const ip = Object.values(networkInterfaces())
       .flat()
       .find((n) => n?.family === "IPv4" && !n.internal)?.address
-    const host =
+    const h =
       process.env.MODEL_TEST_HOST ??
-      (baseURL?.includes("backend:") ? ip : "localhost")
-    await tx("put", `${base}/model-setting`, admin.access_token, {
+      (!baseURL || /localhost|127\.0\.0\.1/.test(baseURL)
+        ? "localhost"
+        : (ip ?? "playwright"))
+    await api("PUT", "/model-setting", adminToken, {
       enabled: true,
       kind: "openai_compatible",
       provider: "openai-compatible",
       model: "synthetic",
-      base_url: `http://${host}:${addr.port}/v1`,
+      base_url: `http://${h}:${addr.port}/v1`,
       api_key: "k",
     })
-    const bu = (p: string) => `/api/v1/bot/sessions${p}?org_id=${admin.org_id}`
-    const bs = await post(bu(""), {}, a1Tok)
-    noLeak(
-      await tx("post", bu(`/${bs.session_id}/turns`), a1Tok, { text: "草稿" }),
+
+    await open(page, "A", "/plan")
+    await checkBilingualClean(
+      page,
+      ["AI", "DOCX", "PPTX"],
+      ["合成项目企业", "合成需求经理", "合"],
     )
-    const mt = await tx("get", bu(`/${bs.session_id}/messages`), a1Tok)
-    noLeak(mt)
-    const cid = mt.match(/draft=([0-9a-f-]{36})/i)![1]
-    noLeak(await tx("get", `${base}/collab/draft-cards/${cid}`, a1Tok))
-    await signIn(a1Tok)
-    const wp = (part: string, act: () => Promise<unknown>) =>
-      Promise.all([
-        page.waitForResponse(
-          (r) => r.url().includes(part) && r.request().method() === "POST",
-        ),
-        act(),
-      ])
-    const [pvR] = await wp(`/collab/draft-cards/${cid}/preview`, () =>
-      page.goto(`/collab?goal=${goal2Id}&draft=${cid}`),
+
+    // Parent acceptance #7: draft from /assistant appears as unsent bot draft in /plan and opens target canvas
+    await page.goto("/assistant")
+    const botPanel = page.getByRole("region", { name: "助手", exact: true })
+    await botPanel.getByLabel("发给助手的消息").fill("请起草 助手联动草稿")
+    await botPanel.getByRole("button", { name: "发送", exact: true }).click()
+    await expect(botPanel.getByText("1 个阶段，1 项工作")).toBeVisible({
+      timeout: 20_000,
+    })
+    await page.goto("/plan")
+    const draftRow = page.locator('[data-testid^="plan-list-row-"]', {
+      hasText: "助手联动草稿",
+    })
+    await expect(draftRow).toContainText("草稿 · 助手起草，未发出")
+    await draftRow.locator('[data-testid^="plan-list-open-"]').click()
+    await expect(page).toHaveURL(/\/plan\/goal\/[^/]+$/, { timeout: 20_000 })
+    await expect(page.getByText("调研阶段")).toBeVisible()
+    await page.getByTestId("plan-canvas-back-btn").click()
+    await expect(page).toHaveURL(/\/plan$/)
+
+    await page.getByTestId("plan-ai-prompt-input").fill("请起草 AI采购协作试点")
+    await page.getByTestId("plan-ai-draft-btn").click()
+    await expect(page).toHaveURL(/\/plan\/goal\/[^/]+$/, { timeout: 25_000 })
+    const goalId = page.url().split("/").pop() ?? ""
+    capturedGoalId = goalId
+    await expect(page.getByText("AI采购协作试点").first()).toBeVisible()
+
+    // Side-chat add work -> diff confirm -> AI highlight -> Undo
+    const side = page.getByTestId("plan-side-chat")
+    const sideInput = side.getByRole("textbox").first()
+    await sideInput.fill("加一个集成验证")
+    await sideInput.press("Enter")
+    const confirmBtn = side
+      .locator('[data-testid^="plan-diff-confirm-"]')
+      .first()
+    await expect(confirmBtn).toBeVisible({ timeout: 20_000 })
+    await confirmBtn.click()
+    await expect(page.getByText("集成验证", { exact: true })).toBeVisible()
+    await page.getByTestId("plan-undo-btn").click()
+    await expect(page.getByText("集成验证", { exact: true })).toHaveCount(0)
+
+    // Assign C (needs_mentoring -> default mentor B toggled off & back on) + assign B
+    const assignWork = async (idx: number, empId: string) => {
+      const drawer = page.getByTestId("plan-candidate-drawer")
+      await page.locator('[data-testid^="plan-work-select-"]').nth(idx).click()
+      await drawer.getByTestId("plan-drawer-toggle-all").click()
+      const waitAvail = page.waitForResponse(
+        (r) => r.url().includes("/available-people") && r.status() === 200,
+      )
+      await drawer.getByTestId(`plan-candidate-select-${empId}`).click()
+      await waitAvail
+      await drawer.getByTestId("plan-candidate-drawer-close").click()
+    }
+    await assignWork(0, empC.id)
+    const mentorChk = page
+      .locator('[data-testid^="plan-work-mentor-toggle-"]')
+      .first()
+    await expect(mentorChk).toBeChecked()
+    await mentorChk.click()
+    await expect(mentorChk).not.toBeChecked()
+    await mentorChk.click()
+    await expect(mentorChk).toBeChecked()
+    await assignWork(1, empB.id)
+
+    const c4 =
+      "AI采购协作试点 阶段一 接口联调 后端开发 合成研发经理 合成研发员工 合成测试员工 合成需求经理 合成项目企业 合".split(
+        " ",
+      )
+    const hist =
+      "跨部门试点 请起草 已按要求生成或调整计划 项目时间 阶段与工作 个阶段 项工作 加一个集成验证 集成验证".split(
+        " ",
+      )
+    await checkBilingualClean(page, ["AI"], [...c4, ...hist])
+
+    const modal = page.getByTestId("publish-plan-modal")
+    await expect(async () => {
+      await page.getByTestId("plan-check-send-btn").click()
+      await expect(modal).toBeVisible({ timeout: 1000 })
+    }).toPass()
+    await modal.getByTestId("publish-plan-submit-btn").click()
+    await expect(modal).toHaveCount(0)
+
+    const clk = (n: string) =>
+      page.getByRole("button", { name: n, exact: true }).first().click()
+    await open(page, "B", "/inbox")
+    await clk("拒绝")
+    await page
+      .getByPlaceholder("请填写拒绝理由（必填，留空无法提交）")
+      .first()
+      .fill("另有紧急任务")
+    await clk("确认拒绝")
+    await expect(page.getByText("已拒绝").first()).toBeVisible()
+
+    await open(page, "C", "/inbox")
+    await checkBilingualClean(page, ["AI"], c4)
+    await page
+      .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+      .first()
+      .check()
+    await clk("同意")
+    await expect(
+      page.getByText("已同意", { exact: true }).first(),
+    ).toBeVisible()
+
+    // Verify independent survival under vacate_one and C3 department_scoped isolation
+    const detail = await api(
+      "GET",
+      `/collab/goals/${goalId}`,
+      setup.managerToken,
     )
-    expect(pvR.status()).toBe(200)
-    noLeak(await pvR.text())
-    const box = page.locator(`[data-draft-card-id="${cid}"]`)
-    await expect(box).toContainText("跨部门成员已脱敏")
-    await expect(box).toContainText("沙盒校验通过")
-    await assertNoDeptBLeak()
-    const [subR] = await wp(`/collab/draft-cards/${cid}/submit`, () =>
-      box.getByRole("button", { name: "提交协作提议" }).click(),
+    expect(detail.status).toBe("active")
+    expect(
+      (detail.commitments as { employee_id: string; status: string }[]).some(
+        (c) => c.employee_id === empC.id && c.status === "active",
+      ),
+    ).toBeTruthy()
+    await api("PUT", "/collab/settings", adminToken, {
+      visibility_mode: "department_scoped",
+      approval_mode: "direct_consent",
+    })
+    await open(page, "B", `/plan/goal/${goalId}`)
+    await expect(page.getByTestId("plan-canvas-board")).toBeVisible()
+    await expect(page.locator("body")).toContainText(
+      "其他部门员工（细节已隐藏）",
     )
-    const sj = await subR.json()
-    noLeak(JSON.stringify(sj))
-    expect([subR.status(), sj.status]).toEqual([201, "pending"])
-    await expect(page).toHaveURL(new RegExp(`tab=approvals.*patch=${sj.id}`))
-    await expect(page.locator(`[data-patch-id="${sj.id}"]`)).toContainText(
-      "待确认",
-    )
-    await assertNoDeptBLeak()
+    await expect(page.locator("body")).not.toContainText("合成测试员工")
   } finally {
     await new Promise<void>((r) => llm.close(() => r()))
   }
+})
 
-  // 7. Legacy /capacity zero-regression check.
-  await page.goto("/capacity")
+test("NERE-2710 approval card front-surfaces displaced impact, locks double-click with Idempotency-Key, redacts cross-dept, and only withdraws own pending patch", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000)
+  page.setDefaultTimeout(12_000)
+  const { accounts, open } = await setupProjectManagers(request)
+  const userId = (accounts as EmployeeAccount[]).find(
+    (a) => a.employee_code === "A",
+  )!.account!.user_id
+  const ids = ["2710", "2712", "2711"].map(
+    (n) => `00000000-0000-0000-0000-00000000${n}`,
+  )
+  const [theirsId, hardId, mineId] = ids
+  const mk = (id: string, extra: string) =>
+    JSON.parse(
+      `{"id":"${id}","goal_id":null,"kind":"propose","allow_elastic":true,"base_revision":1,"created_at":"2026-12-15T00:00:00Z","visibility_mode":"department_scoped","approvals":[],"my_pending_roles":[],"status":"pending","proposed_by_user_id":"00000000-0000-0000-0000-0000000027a0","proposed_by_name":"合成需求经理",${extra}}`,
+    ) as Record<string, unknown>
+  const chain = `[{"approval_role":"goal_owner","decision":"pending"},{"approval_role":"manager_of_person","decision":"pending","is_redacted":true},{"approval_role":"self_consent","decision":"pending","is_redacted":true}]`
+  const theirs = mk(
+    theirsId,
+    `"goal_title":"跨项目借调试点","my_pending_roles":["goal_owner"],"has_redacted_cross_department":true,"required_approvals":${chain},"load_impact":[{"employee_name":"合成员工甲","week_start":"2026-12-21","before_percent":95,"after_percent":100,"load_state":"elastic"}],"ops":[{"op":"add_work","work":{"title":"核心架构迁移","window_start":"2026-12-16","window_end":"2026-12-23"}}]`,
+  )
+  const hard = mk(
+    hardId,
+    `"goal_title":"超负荷硬阻断试点","has_redacted_cross_department":true,"required_approvals":${chain},"load_impact":[{"employee_name":"合成员工乙","week_start":"2026-12-21","before_percent":95,"after_percent":105,"load_state":"over_limit","exceeds_hard_cap":true},{"week_start":"2026-12-28","load_state":"over_limit","exceeds_hard_cap":true,"is_redacted":true}],"displaced_projects":[{"goal_id":"00000000-0000-0000-0000-000000009999","project_name":"账单结算 v2","is_critical_path":true,"delay_workdays":5,"goal_owner_name":"SecretGoalOwner","goal_owner_approval_missing":true,"affected_employee_names":["SecretDisplacedEmp"]}],"safe_alternatives":[{"kind":"redacted_department_borrow","employee_name":"SecretBorrowEmp","department_name":"平台研发部","available_borrow_count":2,"delay_workdays":0,"manager_approval_required":true}]`,
+  )
+  const mine = mk(
+    mineId,
+    `"goal_title":"我发起的借调","proposed_by_user_id":"${userId}"`,
+  )
+  const decideHeaders: (string | undefined)[] = []
+  let releaseDecide: () => void = () => {}
+  let withdrawCount = 0
+  await page.route("**/collab/patches**", async (route) => {
+    const req = route.request()
+    const json = (body: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      })
+    if (req.url().endsWith("/decide") && req.method() === "POST") {
+      decideHeaders.push(req.headers()["idempotency-key"])
+      await new Promise<void>((r) => {
+        releaseDecide = r
+      })
+      // Real service: one of three signatures keeps the patch pending.
+      Object.assign(theirs, {
+        my_pending_roles: [],
+        required_approvals: [
+          { approval_role: "goal_owner", decision: "approved" },
+          ...(theirs.required_approvals as unknown[]).slice(1),
+        ],
+        approvals: [
+          { id: "a-1", approval_role: "goal_owner", decision: "approved" },
+        ],
+      })
+      return json(theirs)
+    }
+    if (req.url().endsWith("/withdraw") && req.method() === "POST") {
+      withdrawCount += 1
+      return json({ ...mine, status: "withdrawn" })
+    }
+    if (req.method() !== "GET") return route.continue()
+    const all = withdrawCount ? [theirs, hard] : [theirs, hard, mine]
+    return json(
+      req.url().includes("pending_for_me")
+        ? all.filter((p) => (p.my_pending_roles as string[]).length)
+        : all,
+    )
+  })
+  await open(page, "A", "/plan/schedule?tab=approvals")
+  const [card, hardCard, myCard] = ids.map((id) =>
+    page.locator(`[data-patch-id="${id}"]`).first(),
+  )
+  await expect(card).toBeVisible()
+  await expect(card.locator("details")).toHaveCount(0)
+  await expect(hardCard.locator("details")).toHaveCount(0)
+  for (const s of "审批链状态|项目负责人：待审批|95% → 100%（赶工额度）".split(
+    "|",
+  ))
+    await expect(card).toContainText(s)
+  await expect(card).not.toContainText("超过 100%")
+  for (const s of "账单结算 v2|关键路径|预计延误 5 个工作日|95% → 105%（超过 100%，不可保存）|2026-12-28 起一周：超出个人可用上限，不可保存（数值已隐藏）|存在超过 100% 超负荷阻断|平台研发部 可借调 2 名员工".split(
+    "|",
+  ))
+    await expect(hardCard).toContainText(s)
+  for (const s of "SecretGoalOwner|SecretDisplacedEmp|SecretBorrowEmp|auto-execute|自动执行".split(
+    "|",
+  ))
+    await expect(hardCard).not.toContainText(s)
   await expect(
-    page.getByRole("heading", { name: "我的负荷", exact: true }),
-  ).toBeVisible()
-  await expect(page.getByRole("alert")).toHaveCount(0)
-  await page.goto("/capacity?tab=outgoing")
+    hardCard.getByRole("button", { name: "同意", exact: true }),
+  ).toHaveCount(0)
+  const [approveBtn, rejectBtn] = ["同意", "拒绝"].map((n) =>
+    card.getByRole("button", { name: n, exact: true }),
+  )
+  await expect(card.getByRole("button", { name: "撤回" })).toHaveCount(0)
+  const decisions = () =>
+    (theirs.required_approvals as Array<{ decision: string }>).map(
+      (a) => a.decision,
+    )
+  expect(decisions()).toEqual(["pending", "pending", "pending"])
+  await card
+    .getByRole("checkbox", { name: "我已核对影响预览，确认批准" })
+    .check()
+  await approveBtn.dblclick()
   await expect(
-    page.getByRole("heading", { name: "协作需求", exact: true }),
+    card.getByTestId(`approval-submitting-${theirsId}`),
   ).toBeVisible()
-  await expect(page.getByRole("button", { name: "新建需求" })).toBeVisible()
+  await expect(rejectBtn).toBeDisabled()
+  await expect(myCard.getByRole("button", { name: "撤回" })).toBeDisabled()
+  await expect.poll(() => decideHeaders.length).toBe(1)
+  expect(decideHeaders[0]).toBeTruthy()
+  releaseDecide()
+  await expect(card).toContainText("项目负责人：已同意")
+  expect(theirs.status).toBe("pending")
+  expect(decisions()).toEqual(["approved", "pending", "pending"])
+  await expect(card).toContainText("管辖经理：未达成")
+  await expect(card.getByRole("button", { name: "撤回" })).toHaveCount(0)
+  await myCard.getByRole("button", { name: "撤回" }).click()
+  await expect.poll(() => withdrawCount).toBe(1)
 })

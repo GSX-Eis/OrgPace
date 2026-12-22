@@ -153,18 +153,17 @@ def call(
                 registry.admin_read(db, principal, body.function, body.args)
             )
             data = result["data"]
-            if "cards" in result:
+            if raw_cards := result.get("cards"):
                 entry = registry.FUNCTIONS[body.function]
-                page = entry.page
-                if body.function == "get_project" and (project_id := data.get("id")):
-                    page = f"/capacity?tab=projects&project={project_id}"
-                if body.function == "get_demand" and (demand_id := data.get("id")):
-                    tab = "incoming" if data.get("can_reply") else "outgoing"
-                    page = f"/capacity?tab={tab}&demand={demand_id}"
-                cards.append(LinkCard(title=tr("打开对应页面"), page=page))
-                cards.extend(
-                    registry.TableCard.model_validate(c) for c in result["cards"]
-                )
+                cards.append(LinkCard(title=tr("打开对应页面"), page=entry.page))
+                cards.extend(registry.TableCard.model_validate(c) for c in raw_cards)
+            elif (
+                "cards" in result
+                and body.function == "get_model_setting"
+                and not any(isinstance(c, ChangeSetCard) for c in cards)
+            ):
+                entry = registry.FUNCTIONS[body.function]
+                cards.append(LinkCard(title=tr("打开对应页面"), page=entry.page))
             return {"data": data}
     except ValidationError:
         return {"data": {"error": "参数不正确，请按功能说明填写"}}

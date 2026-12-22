@@ -7,6 +7,7 @@ from sqlmodel import Session, col, func, select
 
 from app.authz.policies import can_view_evidence_content
 from app.authz.principal import Principal
+from app.domains.audit.service import record_audit
 from app.domains.base import months_before, utc_now
 from app.domains.capability.department import department_assignments
 from app.domains.capability.models import (
@@ -24,7 +25,11 @@ from app.domains.drafting.models import UpdateSetting
 from app.domains.evidence.models import Evidence, EvidenceStatus, Visibility
 from app.domains.evidence.service import evidence_access, restricted_title
 from app.domains.org.models import Employee, OrgMembership
-from app.domains.org.service import employee_summary, visible_employee
+from app.domains.org.service import (
+    employee_summary,
+    visible_employee,
+    visible_employee_or_scoped,
+)
 from app.domains.profile.models import (
     AssessmentStatus,
     ClaimEvidence,
@@ -52,12 +57,17 @@ class VersionNotFound(HTTPException):
         super().__init__(404, "画像版本不存在")
 
 
+DEFAULT_STALE_AFTER_MONTHS = 24
+
+
 def profile_items(
     session: Session,
     principal: Principal,
     schema_id: UUID,
     claims: list[SnapshotClaim],
     disputed_keys: set[str] | None = None,
+    stale_after_months: int | None = None,
+    disputed_definitions: list[CapabilityDefinition] | None = None,
 ) -> tuple[list[ProfileItem], ProfileCounts]:
     capabilities = list_capabilities(session, principal.org_id, schema_id)
     access = evidence_access(
@@ -95,12 +105,20 @@ def profile_items(
         for k, c in by_key.items()
         if k not in active_keys
     ]
-    configured_months = session.exec(
-        select(UpdateSetting.stale_after_months).where(
-            UpdateSetting.org_id == principal.org_id
-        )
-    ).one_or_none()
-    months = configured_months if configured_months is not None else 24
+    seen_disputed = active_keys | by_key.keys()
+    for cap in disputed_definitions or []:
+        if cap.key not in seen_disputed:
+            seen_disputed.add(cap.key)
+            removed.append(cap)
+    months = stale_after_months
+    if months is None:
+        months = session.exec(
+            select(UpdateSetting.stale_after_months).where(
+                UpdateSetting.org_id == principal.org_id
+            )
+        ).one_or_none()
+        if months is None:
+            months = DEFAULT_STALE_AFTER_MONTHS
     cutoff = months_before(utc_now(), months)
     items = []
     for capability in [*capabilities, *removed]:
@@ -265,9 +283,45 @@ def _attach_candidate_states(
 
 
 def read_profile(
-    session: Session, principal: Principal, employee_id: UUID
+    session: Session,
+    principal: Principal,
+    employee_id: UUID,
+    *,
+    via: str | None = None,
 ) -> ProfileView:
-    employee_row = visible_employee(session, principal, employee_id)
+    """Read a profile; with ``via`` set, audit an org admin's cross-department view."""
+    employee_row = visible_employee_or_scoped(session, principal, employee_id)
+    cross_department = (
+        via is not None
+        and principal.is_org_admin
+        and principal.user_id is not None
+        and principal.employee_id != employee_row.id
+        and (
+            employee_row.department_id is None
+            or employee_row.department_id not in principal.managed_department_ids
+        )
+    )
+    view = _profile_view(session, principal, employee_row)
+    if cross_department:
+        # Details carry no names, search terms, or profile text (0 PII).
+        record_audit(
+            session,
+            org_id=principal.org_id,
+            actor_type=principal.actor_type,
+            actor_id=str(principal.user_id),
+            action="profile.cross_department_viewed",
+            target_type="employee",
+            target_id=str(employee_row.id),
+            details={"viewer_role": "org_admin", "via": via},
+        )
+        session.commit()
+    return view
+
+
+def _profile_view(
+    session: Session, principal: Principal, employee_row: Employee
+) -> ProfileView:
+    employee_id = employee_row.id
     employee = employee_summary(session, employee_row, principal)
     department_keys = (
         department_assignments(
@@ -277,9 +331,14 @@ def read_profile(
         .with_only_columns(func.array_agg(DepartmentCapability.capability_key))
         .scalar_subquery()
     )
-    # Read mapping and active dictionary together to preserve the profile query bound.
-    schema, configured_keys = session.exec(
-        select(CapabilitySchemaVersion, department_keys)
+    stale_months = (
+        select(UpdateSetting.stale_after_months)
+        .where(UpdateSetting.org_id == principal.org_id)
+        .scalar_subquery()
+    )
+    # Read mapping, dictionary and stale threshold together to keep the query bound.
+    schema, configured_keys, configured_months = session.exec(
+        select(CapabilitySchemaVersion, department_keys, stale_months)
         .select_from(Employee)
         .outerjoin(
             CapabilitySchemaVersion,
@@ -362,8 +421,46 @@ def read_profile(
                 relation=link.relation,
             )
         )
+    disputed_defs = (
+        list(
+            session.exec(
+                select(CapabilityDefinition)
+                .join(
+                    ChangeItem,
+                    (
+                        col(ChangeItem.capability_definition_id)
+                        == CapabilityDefinition.id
+                    )
+                    & (col(ChangeItem.org_id) == CapabilityDefinition.org_id),
+                )
+                .join(
+                    ReviewAppeal,
+                    (col(ReviewAppeal.item_id) == ChangeItem.id)
+                    & (col(ReviewAppeal.org_id) == ChangeItem.org_id),
+                )
+                .where(
+                    ReviewAppeal.org_id == principal.org_id,
+                    ReviewAppeal.employee_id == employee_id,
+                    ReviewAppeal.status == AppealStatus.OPEN,
+                )
+                .order_by(
+                    col(ReviewAppeal.created_at).desc(), col(ReviewAppeal.id).desc()
+                )
+            ).all()
+        )
+        if disputed_keys
+        else []
+    )
     items, counts = profile_items(
-        session, principal, schema.id, list(current.values()), disputed_keys
+        session,
+        principal,
+        schema.id,
+        list(current.values()),
+        disputed_keys,
+        configured_months
+        if configured_months is not None
+        else DEFAULT_STALE_AFTER_MONTHS,
+        disputed_definitions=disputed_defs,
     )
     for item in items:
         item.in_department = not item.retired and item.capability.key in keys

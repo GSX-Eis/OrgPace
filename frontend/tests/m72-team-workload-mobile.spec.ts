@@ -186,7 +186,7 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
     scroller.getByRole("button", { name: /^不可用：不可用日期/ }),
   ).toHaveCount(0)
   await scroller
-    .getByRole("button", { name: /^方案暂留：暂留 · 合成方案/ })
+    .getByRole("button", { name: /^方案预占：预占 · 合成方案/ })
     .click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toContainText("负荷明细 · A合成员工")
@@ -196,17 +196,17 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
   )
   await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(0)
   await expect(
-    dialog.getByText("另有未展开或待确认负荷 20%", { exact: true }),
+    dialog.getByText("另有未展开或待处理负荷 20%", { exact: true }),
   ).toBeVisible()
-  await expect(dialog.getByText("另有未展开或待确认负荷")).toHaveCount(1)
+  await expect(dialog.getByText("另有未展开或待处理负荷")).toHaveCount(1)
   await expect(
     dialog.getByRole("region", { name: "已分配任务" }),
   ).toContainText("合成已承诺需求 · 25%")
   await expect(
     dialog.getByRole("region", { name: "跨部门借调" }),
   ).toContainText("合成借调需求 · 25%")
-  await expect(dialog.getByRole("region", { name: "方案暂留" })).toContainText(
-    "待确认，到期",
+  await expect(dialog.getByRole("region", { name: "方案预占" })).toContainText(
+    "待处理，到期",
   )
   const weekLeave = dialog.getByRole("region", { name: "本周请假日期" })
   await expect(weekLeave).toContainText(
@@ -226,7 +226,7 @@ test("团队负荷在手机横向滑动后仍显示姓名和设置", async ({ pa
   await expect(name).toBeInViewport()
   await expect(setting).toBeInViewport()
   await setting.click()
-  await expect(dialog).toContainText("设置周投入 · A合成员工")
+  await expect(dialog).toContainText("设置周负荷 · A合成员工")
   const startWeek = dialog.getByLabel("开始周", { exact: true })
   await expect(startWeek).toBeFocused()
   await startWeek.press("Escape")

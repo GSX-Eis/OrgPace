@@ -2,6 +2,7 @@ import { useLocation } from "@tanstack/react-router"
 import { useLayoutEffect } from "react"
 import useAuth from "@/hooks/useAuth"
 import { useOrg } from "@/hooks/useOrg"
+import { LEGACY_ADMIN_ASSISTANT_PATHS } from "@/lib/legacyAdminRedirects"
 
 export type AssistantMode = "admin" | "personal"
 
@@ -21,10 +22,21 @@ export function useAssistantWorkspace() {
   const canSwitch = isAdmin && !!employeeId
   const scope = user && org ? `${user.id}:${org.id}` : undefined
   const isAssistant = pathname === "/assistant"
-  const legacyAdmin = pathname === "/admin/assistant"
+  const legacyAdmin =
+    pathname === "/admin/assistant" ||
+    (isAssistant &&
+      isAdmin &&
+      typeof state.migratedFrom === "string" &&
+      LEGACY_ADMIN_ASSISTANT_PATHS.has(state.migratedFrom))
   const canResume =
     !isAssistant ||
-    !(search.session || search.prompt || search.find || state.assistantRestart)
+    !(
+      search.session ||
+      search.prompt ||
+      search.find ||
+      search.collab_goal ||
+      state.assistantRestart
+    )
   const requested = legacyAdmin
     ? "admin"
     : ((isAssistant ? search.mode : undefined) ??
@@ -32,7 +44,7 @@ export function useAssistantWorkspace() {
         ? lastWorkspace?.mode
         : undefined))
   const mode =
-    isAssistant && search.draft
+    isAssistant && (search.draft || (search.collab_goal && !!employeeId))
       ? "personal"
       : requested === "admin" || (isAdmin && !employeeId)
         ? "admin"

@@ -109,7 +109,7 @@ test("onboard and transfer on the web, then offboard through the assistant", asy
   )
   await dialog.getByRole("button", { name: "确认调岗" }).click()
   await expect(dialog).toHaveCount(0)
-  await page.getByRole("tab", { name: "档案与账号", exact: true }).click()
+  await page.getByRole("tab", { name: "能力画像与账号", exact: true }).click()
   await expect(page.getByRole("region", { name: "员工信息" })).toContainText(
     "主管",
   )
@@ -239,7 +239,7 @@ test("work attributes in personnel form and employee pages", async ({
     has: page.getByRole("heading", { name: "合成档案员工", exact: true }),
   })
   await expect(identity).toContainText("工号 FIELD01")
-  await expect(identity.getByRole("region", { name: "人员操作" })).toBeVisible()
+  await expect(identity.getByRole("region", { name: "员工操作" })).toBeVisible()
   await expect(page.getByText("入职 3 年", { exact: true })).toBeVisible()
   await expect(page.getByText("上海", { exact: true })).toBeVisible()
   expect(profileReads).toBeLessThan(10)

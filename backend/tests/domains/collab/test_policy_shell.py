@@ -443,11 +443,26 @@ def test_p7_p8_manager_routed_with_real_org_hierarchy(db: Session) -> None:
     with pytest.raises(cp.SelfApprovalForbidden):
         _vf(db, pm, mr(ps), oid, um)
     _vf(db, pd, mr(ps), oid, um)
-    assert _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid)).can_direct_commit
+    # NERE-1999 (Option A): manager proposing for direct subordinate still requires SELF_CONSENT (no all_mgr shortcut).
+    p_sub = _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid))
+    assert not p_sub.can_direct_commit
+    assert [
+        (r.approval_role, r.subject_employee_id) for r in p_sub.required_approvals
+    ] == [(AR.SELF_CONSENT, es)]
+    _vf(db, pe, p_sub.required_approvals[0], oid, um)
+    with pytest.raises(cp.SelfApprovalForbidden):
+        _vf(db, pm, p_sub.required_approvals[0], oid, um)
+    # Non-goal-owner manager proposing for subordinate requires GOAL_OWNER + SELF_CONSENT only.
+    p_non_own = _pl(db, oid, AM.MANAGER_ROUTED, pm, ud, g, _cp(es, wid))
+    assert not p_non_own.can_direct_commit
+    assert {
+        (r.approval_role, r.subject_employee_id) for r in p_non_own.required_approvals
+    } == {(AR.GOAL_OWNER, None), (AR.SELF_CONSENT, es)}
     po = _pl(db, oid, AM.MANAGER_ROUTED, pm, um, g, _cp(es, wid, D1, DO))
-    assert (
-        not po.can_direct_commit and not po.within_goal_window and po.required_approvals
-    )
+    assert not po.can_direct_commit and not po.within_goal_window
+    assert [
+        (r.approval_role, r.subject_employee_id) for r in po.required_approvals
+    ] == [(AR.SELF_CONSENT, es)]
     chk_req(_pl(db, oid, AM.MANAGER_ROUTED, pdel, udel, g, _cp(es, wid)))
     p_oth = _pl(db, oid, AM.MANAGER_ROUTED, pe, um, g, _cp(es, wid))
     assert pe.user_id is not None
@@ -598,4 +613,37 @@ def test_cb2_direct_consent_owner_self_patch_routes_to_manager(db: Session) -> N
         ),
         oid,
         u_own,
+    )
+
+
+def test_completed_delegation_has_no_badge_nere2779() -> None:
+    from app.domains.collab import models as cm
+    from app.domains.collab import queries
+
+    org, actor, original, done, pending = (u() for _ in range(5))
+    role = AR.MANAGER_OF_PERSON
+    viewer = _p(org, uid=actor, adm=True)
+    plan = APL(
+        AM.MANAGER_ROUTED,
+        (
+            RA(role, done, frozenset({original}), frozenset({actor})),
+            RA(role, pending, frozenset({actor})),
+        ),
+        False,
+        frozenset({done, pending}),
+        True,
+    )
+    roles = (cm.ApprovalRole.MANAGER_OF_PERSON,)
+    # A completed delegation names nobody and needs no routing lookup (no session).
+    # While it is open the badge comes from the audited routing result, which
+    # test_nere2819_delegate_approval_audits_acting_for covers with a real org.
+    session = _Dummy()
+    assert (
+        queries._acting_managers(
+            session,  # type: ignore[arg-type]
+            viewer,
+            roles,
+            (plan, {(role.value, done)}),
+        )
+        == set()
     )

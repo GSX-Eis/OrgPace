@@ -16,10 +16,8 @@ test("account filtering, issuance, regeneration guard and atomic conflict", asyn
     "admin@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await expect(page).toHaveURL(
-    /\/assistant\?mode=admin(?:&session=[0-9a-f-]+)?$/,
-  )
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await expect(page).toHaveURL("/onboarding")
+  await page.getByTestId("exit-admin-space").click()
   await page.getByRole("link", { name: "员工", exact: true }).click()
   const rows = page.getByRole("row")
   const row = (name: string) =>
@@ -236,7 +234,15 @@ test("employee legacy access returns to their allowed landing page", async ({
   )
   await expect(page.getByRole("link", { name: "人员" })).toHaveCount(0)
   await page.goto("/admin/accounts")
-  await expect(page).toHaveURL("/assistant")
+  // One hop to /employees keeps the migration banner; the page itself is a boundary card, not a list.
+  await expect(page).toHaveURL("/employees")
+  await expect(page.getByTestId("legacy-migration-banner")).toBeVisible()
+  const boundary = page.getByTestId("admin-permission-boundary")
+  await expect(boundary).toContainText("仅部门经理及以上可查看员工列表")
+  await expect(
+    boundary.getByRole("link", { name: "返回日常工作台" }),
+  ).toBeVisible()
+  await expect(page.getByRole("table")).toHaveCount(0)
   await expectChineseCopy(page)
 })
 

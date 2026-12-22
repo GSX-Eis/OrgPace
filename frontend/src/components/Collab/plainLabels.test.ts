@@ -79,13 +79,13 @@ const OP_CASES: [Record<string, unknown>, string?, string?][] = [
   [{ op: "remove_relation" }],
   [
     { op: "upsert_commitment", commitment: { allocation_percent: 40 } },
-    "发起协作邀请（投入 40%）",
+    "发起协作邀请（分配 40%）",
     "Collaboration invitation (40% allocation)",
   ],
   [
     { op: "upsert_commitment", commitment: { person_redacted: true } },
-    "发起协作邀请（跨部门成员已脱敏）",
-    "Collaboration invitation (cross-department member redacted)",
+    "发起协作邀请（其他部门的细节已隐藏）",
+    "Collaboration invitation (other department details hidden)",
   ],
   [{ op: "remove_commitment" }],
   [{ op: "inject_rt_feedback", kind: "leave" }],
@@ -186,14 +186,14 @@ describe("plainLabels and bilingual collab dictionary", () => {
       assert.equal(
         safePersonName("redacted", names),
         loc === "zh-CN"
-          ? "跨部门成员（已脱敏）"
-          : "Cross-department member (redacted)",
+          ? "其他部门员工（细节已隐藏）"
+          : "Other department employee (details hidden)",
       )
       assert.equal(
         safePersonName("u-hidden", names),
         loc === "zh-CN"
-          ? "跨部门成员（已脱敏）"
-          : "Cross-department member (redacted)",
+          ? "其他部门员工（细节已隐藏）"
+          : "Other department employee (details hidden)",
       )
       assert.equal(
         roleInWorkLabel("execution"),
@@ -340,7 +340,7 @@ describe("plainLabels and bilingual collab dictionary", () => {
       .map((f) => f.slice(0, -5))
     const cases: [string, boolean][] = [
       ["settings.password.title", true],
-      ["collab.d.simTitle", true],
+      ["collab.goalWindow", true],
       ["capacity.Include 30%", false],
       ...namespaces.map((ns): [string, boolean] => [`${ns}.sampleKey`, true]),
     ]

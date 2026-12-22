@@ -104,7 +104,7 @@ def test_direct_reports_explain_existing_routing(
             client.get(
                 f"{url}/employees/{report.id}/profile", headers=auth["employee"]
             ).status_code
-            == 404
+            == 403
         )
 
 

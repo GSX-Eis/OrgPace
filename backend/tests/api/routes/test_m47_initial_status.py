@@ -124,7 +124,7 @@ def test_status_reflects_initial_request_not_supplement(
         detail = client.get(f"{base}/{employee.id}", headers=auth)
         # The manager manages other departments; status must not widen access.
         if user.id == users[1].id:
-            assert detail.status_code == 404
+            assert detail.status_code == 403
             continue
         assert detail.status_code == 200
         assert detail.json()["progress"]["initial_profile_status"] == expected

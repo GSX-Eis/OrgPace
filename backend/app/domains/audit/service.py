@@ -19,6 +19,17 @@ from app.domains.org.models import (
 from app.i18n import tr
 from app.models import User
 
+ROLLBACKABLE_ACTIONS: frozenset[str] = frozenset(
+    {
+        "approval_policy.saved",
+        "capacity.settings_updated",
+        "change_request.decided",
+        "capacity.workload_request_approved",
+        "collab.settings_updated",
+        "update_settings.updated",
+    }
+)
+
 
 def record_audit(
     session: Session,
@@ -53,6 +64,17 @@ def parse_id(value: object) -> UUID | None:
         return UUID(str(value))
     except ValueError:
         return None
+
+
+def _acting_for_ids(details: Mapping[str, JsonValue]) -> list[str]:
+    """Every original manager an event was signed for, once each (smallest id first)."""
+    rows = details.get("acting_for")
+    ids = (
+        [r.get("acting_for_user_id") for r in rows if isinstance(r, dict)]
+        if isinstance(rows, list)
+        else []
+    )
+    return sorted({str(i) for i in (ids or [details.get("acting_for_user_id")]) if i})
 
 
 def user_label(user: User) -> str:
@@ -162,6 +184,7 @@ def list_events(
         parse_id(e.actor_id) for e in events if e.actor_type == ActorKind.USER
     }
     user_ids |= {parse_id(d.get("user_id")) for d in role_details.values()}
+    user_ids |= {parse_id(i) for e in events for i in _acting_for_ids(e.details)}
     users: dict[UUID | None, User] = {
         u.id: u
         for u in session.exec(
@@ -202,6 +225,22 @@ def list_events(
             )
         ).all()
     }
+    rollbackable_ids = [str(e.id) for e in events if e.action in ROLLBACKABLE_ACTIONS]
+    rolled_back_ids: set[str] = (
+        set(
+            session.exec(
+                select(col(AuditEvent.details)["rolled_back_event_id"].astext).where(
+                    AuditEvent.org_id == org_id,
+                    AuditEvent.action == "policy.rolled_back",
+                    col(AuditEvent.details)["rolled_back_event_id"].astext.in_(
+                        rollbackable_ids
+                    ),
+                )
+            ).all()
+        )
+        if rollbackable_ids
+        else set()
+    )
     templates = template_names or {}
     data = []
     for e in events:
@@ -250,15 +289,24 @@ def list_events(
         actor = (
             users.get(parse_id(e.actor_id)) if e.actor_type == ActorKind.USER else None
         )
+        acting_for = [
+            users[uid]
+            for i in _acting_for_ids(e.details)
+            if (uid := parse_id(i)) in users
+        ]
+        names = [a.full_name or a.username for a in acting_for]
         data.append(
             AuditEventPublic(
                 **e.model_dump(exclude={"org_id", "actor_id"}),
+                acting_for_name=names[0] if names else None,
+                acting_for_names=names,
                 actor=AuditActor(
                     user_id=actor.id, username=actor.username, full_name=actor.full_name
                 )
                 if actor
                 else None,
                 target_label=label,
+                rolled_back=str(e.id) in rolled_back_ids,
             )
         )
     return AuditEventsPublic(data=data, count=count)

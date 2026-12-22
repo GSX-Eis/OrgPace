@@ -13,7 +13,7 @@ test("admin navigates to work records from sidebar and sources, imports CSV and 
 }, testInfo) => {
   test.setTimeout(120000)
   await createSourcesOrg(page)
-  const nav = page.getByRole("navigation", { name: "空间导航" })
+  const nav = page.getByRole("navigation", { name: "数据与 AI 中心" })
   await expect(
     nav.getByRole("link", { name: "工作记录", exact: true }),
   ).toBeVisible()
@@ -86,11 +86,11 @@ test("demo admin views seeded Jira records and filters read-only work records", 
     "admin@demo.example.com",
     process.env.DEMO_USER_PASSWORD!,
   )
-  await page.getByRole("link", { name: "设置", exact: true }).click()
-  await page
-    .getByRole("navigation", { name: "空间导航" })
-    .getByRole("link", { name: "工作记录", exact: true })
-    .click()
+  await page.waitForURL((url) => url.pathname !== "/")
+  const enterAdmin = page.getByTestId("enter-admin-space")
+  if (await enterAdmin.isVisible()) await enterAdmin.click()
+  await page.getByRole("link", { name: "数据与 AI 中心", exact: true }).click()
+  await page.getByRole("link", { name: "工作记录", exact: true }).click()
   await expect(page).toHaveURL("/admin/data-ai?tab=work-records")
   await expect(
     page.getByRole("heading", { name: "工作记录", exact: true }),
@@ -268,18 +268,18 @@ test("admin can search and load more employees and sync batches beyond first pag
   await page.goto("/admin/data-ai?tab=work-records")
 
   // Employee picker: load more + keyword search
-  await page.getByRole("button", { name: "人员筛选", exact: true }).click()
-  const empDialog = page.getByRole("dialog", { name: "选择筛选人员" })
+  await page.getByRole("button", { name: "员工筛选", exact: true }).click()
+  const empDialog = page.getByRole("dialog", { name: "选择筛选员工" })
   await expect(empDialog.getByText("共 105 条")).toBeVisible()
   await empDialog.getByRole("button", { name: "加载更多", exact: true }).click()
   await empDialog
-    .getByRole("textbox", { name: "搜索人员姓名、工号或账号" })
+    .getByRole("textbox", { name: "搜索员工姓名、工号或账号" })
     .fill("第一百零五")
   await empDialog
     .getByRole("button", { name: "第一百零五号员工（EMP-105）" })
     .click()
   await expect(
-    page.getByRole("button", { name: "人员筛选", exact: true }),
+    page.getByRole("button", { name: "员工筛选", exact: true }),
   ).toContainText("第一百零五号员工")
 
   // Sync batch picker: load more + keyword search

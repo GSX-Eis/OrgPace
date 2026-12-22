@@ -17,6 +17,7 @@ from app.domains.account.service import AccountError
 from app.domains.admin_assistant import (
     dictionary_materials,
     materials,
+    people,
     registry,
     roster_materials,
     store,
@@ -98,6 +99,9 @@ def public(row: AdminChangeSet) -> ChangeSetPublic:
         if item.function == "import_capability_dictionary":
             item.function = "update_capability_dictionary"
         entry = registry.FUNCTIONS.get(item.function)
+        if entry and entry.risk == "high":
+            # Drafts saved before a function became high risk follow the current rule.
+            item.risk = "high"
         item.title = tr(entry.description) if entry else tr("管理改动")
         item.testable = entry is not None and entry.test is not None
     return result
@@ -301,6 +305,7 @@ def propose(
     secret_fields: set[str] = set()
     disabled_users: set[UUID] = set()
     offboarded_employees: set[UUID] = set()
+    pending_roster_args: roster_materials.MaterialArgs | None = None
     for item in body.items:
         entry = registry.FUNCTIONS.get(item.function)
         supplied = item.args
@@ -340,9 +345,24 @@ def propose(
             disabled_users.update(args.user_ids)
         elif isinstance(args, Offboard):
             offboarded_employees.update(args.employee_ids)
+        if isinstance(args, roster_materials.MaterialArgs):
+            pending_roster_args = args
         # Material previews freeze revisions before confirmation arguments are saved.
         try:
-            impact = entry.impact(db, principal, args) if entry.impact else None
+            impact: BaseModel | None = (
+                people.issue_impact_for_roster(
+                    db,
+                    principal,
+                    roster_materials.prepare(db, principal, pending_roster_args),
+                )
+                if entry.name == "issue_accounts"
+                and isinstance(args, people.IssueArgs)
+                and args.employee_ids is None
+                and pending_roster_args is not None
+                else entry.impact(db, principal, args)
+                if entry.impact
+                else None
+            )
         except (
             EmployeeRecordNotFound,
             InvalidItems,
@@ -521,6 +541,10 @@ def apply(
                             "已发放 {count} 个账号，账号表只能下载这一次",
                             count=result.count,
                         )
+                        if result.count > 0
+                        else tr(
+                            "所有涉及员工均已复用已有账号，未新生成密码（账号表仅本次可下载）"
+                        )
                     )
                 )
             if entry.snapshot and entry.undoable:
@@ -675,6 +699,12 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     )
     reverse.undo_of_id = row.id
     db.add(reverse)
+    # A normal-risk revert of an enterprise rule waits for the contract-3 gate.
+    gated = any(
+        item["function"] in registry.ENTERPRISE_POLICY_FUNCTIONS
+        for item in reverse_items
+    )
+    high = any(item.risk == "high" for item in public(reverse).items)
     if secret_cards:
         items = public(reverse).items
         for item in items:
@@ -684,11 +714,7 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
                     text=tr("撤销会回到原来的站点，需要重新填写它的凭据；凭据不回滚"),
                 )
         reverse.items = [item.model_dump(mode="json") for item in items]
-    if (
-        not unchanged
-        or secret_cards
-        or any(item.risk == "high" for item in public(reverse).items)
-    ):
+    if not unchanged or secret_cards or gated or high:
         messages.append_message(
             db,
             store.get_session(db, principal, row.session_id),
@@ -710,7 +736,7 @@ def undo(db: Session, principal: Principal, id: UUID) -> ChangeSetPublic:
     db.commit()
     return (
         apply(db, principal, reverse.id, reverse.revision)
-        if unchanged and not secret_cards
+        if unchanged and not secret_cards and (high or not gated)
         else public(reverse)
     )
 

@@ -81,32 +81,6 @@ export type ActivateCapabilitySchema = {
 }
 
 /**
- * ActiveBorrowAssignment
- */
-export type ActiveBorrowAssignment = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Employee Name
-   */
-  employee_name: string
-  /**
-   * Demand Title
-   */
-  demand_title: string
-  /**
-   * Start Date
-   */
-  start_date: string | null
-  /**
-   * Due Date
-   */
-  due_date: string
-}
-
-/**
  * ActiveSchemaPublic
  */
 export type ActiveSchemaPublic = {
@@ -360,30 +334,6 @@ export type AdminUserMessage = {
 }
 
 /**
- * AnonymousBorrowAssignment
- */
-export type AnonymousBorrowAssignment = {
-  /**
-   * Headcount
-   */
-  headcount?: number
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string | null
-  /**
-   * Due Date
-   */
-  due_date: string
-  status: AssignmentStatus
-  tracking_state?: TrackingState | null
-}
-
-/**
  * AnswerInput
  */
 export type AnswerInput = {
@@ -448,6 +398,34 @@ export type AppealPublic = {
    * Resolution Note
    */
   resolution_note: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Capability Name
+   */
+  capability_name?: string | null
+  /**
+   * Before Level
+   */
+  before_level?: string | null
+  /**
+   * Before Statement
+   */
+  before_statement?: string | null
+  /**
+   * After Level
+   */
+  after_level?: string | null
+  /**
+   * After Statement
+   */
+  after_statement?: string | null
+  /**
+   * Employee Feedback
+   */
+  employee_feedback?: string | null
 }
 
 /**
@@ -513,143 +491,6 @@ export type AssessmentStatus =
   | "tentative"
   | "unknown"
   | "disputed"
-
-/**
- * AssigneeInput
- */
-export type AssigneeInput = {
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * End Date
-   */
-  end_date: string
-}
-
-/**
- * AssignmentInput
- */
-export type AssignmentInput = {
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * Due Date
-   */
-  due_date: string
-  /**
-   * Outside Basis
-   */
-  outside_basis?: boolean
-}
-
-/**
- * AssignmentPublic
- */
-export type AssignmentPublic = {
-  /**
-   * Proposal Line Id
-   */
-  proposal_line_id?: string | null
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string | null
-  /**
-   * Due Date
-   */
-  due_date: string
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Demand Id
-   */
-  demand_id: string
-  status: AssignmentStatus
-  /**
-   * Closed At
-   */
-  closed_at: string | null
-}
-
-/**
- * AssignmentStatus
- */
-export type AssignmentStatus = "active" | "done" | "cancelled"
-
-/**
- * AssignmentTracking
- */
-export type AssignmentTracking = {
-  tracking_state: TrackingState
-  /**
-   * Tracking Changed At
-   */
-  tracking_changed_at: string | null
-  /**
-   * Tasks
-   */
-  tasks: Array<TrackingTask>
-}
-
-/**
- * AssignmentUpdateInput
- */
-export type AssignmentUpdateInput = {
-  /**
-   * Allocation Percent
-   */
-  allocation_percent?: number | null
-  /**
-   * Start Date
-   */
-  start_date?: string | null
-  /**
-   * Due Date
-   */
-  due_date?: string | null
-  /**
-   * Status
-   */
-  status?: "done" | "cancelled" | null
-  /**
-   * New Committed End Date
-   */
-  new_committed_end_date?: string | null
-  /**
-   * Commitment Note
-   */
-  commitment_note?: string | null
-}
 
 /**
  * AttachmentPublic
@@ -735,6 +576,18 @@ export type AuditEventPublic = {
   details: {
     [key: string]: JsonValue
   }
+  /**
+   * Acting For Name
+   */
+  acting_for_name?: string | null
+  /**
+   * Acting For Names
+   */
+  acting_for_names?: Array<string>
+  /**
+   * Rolled Back
+   */
+  rolled_back?: boolean
 }
 
 /**
@@ -749,6 +602,36 @@ export type AuditEventsPublic = {
    * Count
    */
   count: number
+}
+
+/**
+ * AuditRollbackPublic
+ */
+export type AuditRollbackPublic = {
+  /**
+   * Rollback Event Id
+   */
+  rollback_event_id: string
+  /**
+   * Rolled Back Event Id
+   */
+  rolled_back_event_id: string
+  /**
+   * Source Action
+   */
+  source_action: string
+  /**
+   * Restored
+   */
+  restored: {
+    [key: string]: JsonValue
+  }
+  /**
+   * Previous
+   */
+  previous: {
+    [key: string]: JsonValue
+  }
 }
 
 /**
@@ -802,6 +685,38 @@ export type AutoDraftUpdate = {
 }
 
 /**
+ * AutoExecuteToggleInput
+ */
+export type AutoExecuteToggleInput = {
+  /**
+   * Enabled
+   */
+  enabled: boolean
+}
+
+/**
+ * AutoExecuteToggleOut
+ */
+export type AutoExecuteToggleOut = {
+  /**
+   * Project Id
+   */
+  project_id: string
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled: boolean
+  /**
+   * Auto Executed Count
+   */
+  auto_executed_count?: number
+  /**
+   * Auto Executed Suggestion Ids
+   */
+  auto_executed_suggestion_ids?: Array<string>
+}
+
+/**
  * Availability
  */
 export type Availability = {
@@ -813,6 +728,148 @@ export type Availability = {
    * Reason
    */
   reason: string
+}
+
+/**
+ * AvailablePeopleOut
+ */
+export type AvailablePeopleOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * People
+   */
+  people?: Array<AvailablePersonOut>
+  /**
+   * Work Assessments
+   */
+  work_assessments?: {
+    [key: string]: WorkDraftAssessmentOut
+  }
+}
+
+/**
+ * AvailablePersonOut
+ */
+export type AvailablePersonOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Requires Manager Approval
+   */
+  requires_manager_approval?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Free Percent
+   */
+  free_percent: number
+  /**
+   * Free Days Per Week
+   */
+  free_days_per_week: number
+  /**
+   * Baseline Load Percent
+   */
+  baseline_load_percent?: number | null
+  /**
+   * Regular Cap Percent
+   */
+  regular_cap_percent?: number | null
+}
+
+/**
+ * BatchApproveInput
+ */
+export type BatchApproveInput = {
+  /**
+   * Items
+   */
+  items: Array<BatchApproveItem>
+  /**
+   * Confirmed
+   */
+  confirmed: true
+}
+
+/**
+ * BatchApproveItem
+ */
+export type BatchApproveItem = {
+  /**
+   * Request Id
+   */
+  request_id: string
+  /**
+   * Revision
+   */
+  revision: number
+}
+
+/**
+ * BatchApproveResult
+ */
+export type BatchApproveResult = {
+  /**
+   * Data
+   */
+  data: Array<BatchApproveRow>
+}
+
+/**
+ * BatchApproveRow
+ */
+export type BatchApproveRow = {
+  /**
+   * Request Id
+   */
+  request_id: string
+  /**
+   * Decision Id
+   */
+  decision_id: string
+  /**
+   * Published Version Id
+   */
+  published_version_id: string | null
+  /**
+   * Audit Event Id
+   */
+  audit_event_id: string | null
+  /**
+   * Acting For Name
+   */
+  acting_for_name: string | null
 }
 
 /**
@@ -957,99 +1014,6 @@ export type Body_sources_import_work_records = {
    * File
    */
   file: Blob | File
-}
-
-/**
- * BorrowCandidate
- */
-export type BorrowCandidate = {
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Display Name
-   */
-  display_name: string
-}
-
-/**
- * BorrowDecisionInput
- */
-export type BorrowDecisionInput = {
-  /**
-   * Action
-   */
-  action: "select" | "reject" | "accept" | "decline"
-  /**
-   * Employee Id
-   */
-  employee_id?: string | null
-  /**
-   * Reason
-   */
-  reason?: string | null
-  /**
-   * Reason Code
-   */
-  reason_code?:
-    | "capacity"
-    | "skill"
-    | "timing"
-    | "priority"
-    | "scope"
-    | "other"
-    | null
-}
-
-/**
- * BorrowRequest
- */
-export type BorrowRequest = {
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * End Date
-   */
-  end_date: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Description
-   */
-  description: string
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Borrower Department
-   */
-  borrower_department: string
-  /**
-   * Status
-   */
-  status: string
-  /**
-   * Reason
-   */
-  reason?: string | null
-  /**
-   * Reason Code
-   */
-  reason_code?: string | null
-  /**
-   * Candidates
-   */
-  candidates?: Array<BorrowCandidate>
 }
 
 /**
@@ -1458,10 +1422,6 @@ export type CapacityCard = {
   detail_link?: CardLink | null
 }
 
-export type CapacityReference =
-  | ConclusionCapacityReference
-  | DetailedCapacityReference
-
 /**
  * CapacityRequestStatus
  */
@@ -1475,7 +1435,6 @@ export type CapacitySettingsInput = {
    * Enabled
    */
   enabled?: boolean
-  requester_policy?: RequesterPolicy
   /**
    * Default Allocation Cap Percent
    */
@@ -1631,6 +1590,14 @@ export type CarryOverPlanItem = {
    */
   employee_name: string
   /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Before State
+   */
+  before_state?: "unconfirmed" | "stale"
+  /**
    * Baseline Week Start
    */
   baseline_week_start: string
@@ -1682,64 +1649,6 @@ export type CarryOverRevertPreview = {
    * Reversible Count
    */
   reversible_count: number
-}
-
-/**
- * CasePerson
- */
-export type CasePerson = {
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Display Name
-   */
-  display_name: string
-}
-
-/**
- * CasePublic
- */
-export type CasePublic = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Demand Id
-   */
-  demand_id: string
-  /**
-   * Snapshot Id
-   */
-  snapshot_id: string
-  /**
-   * Snapshot Created At
-   */
-  snapshot_created_at: string
-  /**
-   * Data
-   */
-  data: {
-    [key: string]: JsonValue
-  }
-  /**
-   * Stale
-   */
-  stale: boolean
-  /**
-   * Notes
-   */
-  notes: Array<string>
-  /**
-   * People
-   */
-  people: Array<CasePerson>
-  /**
-   * Options
-   */
-  options: Array<OptionPublic>
 }
 
 /**
@@ -1796,54 +1705,6 @@ export type ChangeItemPublic = {
  * ChangeOp
  */
 export type ChangeOp = "add" | "modify" | "retract" | "attach_evidence"
-
-/**
- * ChangeProposalInput
- */
-export type ChangeProposalInput = {
-  /**
-   * Option Id
-   */
-  option_id: string
-  /**
-   * Revision
-   */
-  revision: number
-  /**
-   * Reason
-   */
-  reason: string
-  /**
-   * Outside Basis
-   */
-  outside_basis?: boolean
-  /**
-   * Lender Department Id
-   */
-  lender_department_id?: string | null
-  /**
-   * Borrow Headcount
-   */
-  borrow_headcount?: number | null
-}
-
-/**
- * ChangeProposalParticipant
- */
-export type ChangeProposalParticipant = {
-  /**
-   * Number
-   */
-  number: number
-  /**
-   * Segments
-   */
-  segments: Array<ProposalSegment>
-  /**
-   * Status
-   */
-  status: "unchanged" | "replaced" | "added" | "removed"
-}
 
 /**
  * ChangeRequestPublic
@@ -2229,21 +2090,29 @@ export type CollaborationKind =
   | "parallel"
 
 /**
- * CommitmentArrangement
+ * CollaboratorCandidateOut
  */
-export type CommitmentArrangement = {
+export type CollaboratorCandidateOut = {
   /**
-   * Participants
+   * Id
    */
-  participants?: Array<ChangeProposalParticipant | ProposalParticipant>
+  id: string
   /**
-   * Lines
+   * Display Name
    */
-  lines?: Array<ProposalLinePublic> | null
+  display_name: string
   /**
-   * Schedule Phases
+   * Department Id
    */
-  schedule_phases?: Array<SchedulePhase>
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * User Id
+   */
+  user_id?: string | null
 }
 
 /**
@@ -2273,21 +2142,6 @@ export type CommitmentTrackingState =
   | "overdue"
   | "handed_over"
   | "status_unknown"
-
-/**
- * ConclusionCapacityReference
- */
-export type ConclusionCapacityReference = {
-  /**
-   * Department Name
-   */
-  department_name: string
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  conclusion: FeasibilityConclusion
-}
 
 /**
  * Confidence
@@ -2425,16 +2279,6 @@ export type CoverageSummary = {
 }
 
 /**
- * CreateCaseInput
- */
-export type CreateCaseInput = {
-  /**
-   * Allow Elastic
-   */
-  allow_elastic?: boolean
-}
-
-/**
  * CreateDraftInput
  */
 export type CreateDraftInput = {
@@ -2446,140 +2290,6 @@ export type CreateDraftInput = {
    * Withdrawn Request Id
    */
   withdrawn_request_id?: string | null
-}
-
-/**
- * CrossDeptFeasibilityDepartment
- */
-export type CrossDeptFeasibilityDepartment = {
-  /**
-   * Department Id
-   */
-  department_id: string
-  /**
-   * Department Name
-   */
-  department_name: string
-  /**
-   * Conclusion
-   */
-  conclusion: "can_do" | "later" | "needs_confirmation" | "cannot_do"
-  /**
-   * Earliest Start Date
-   */
-  earliest_start_date?: string | null
-  /**
-   * Suggested Start Date
-   */
-  suggested_start_date?: string | null
-  /**
-   * Suggested End Date
-   */
-  suggested_end_date?: string | null
-  /**
-   * Department Load Percent
-   */
-  department_load_percent?: number | null
-  /**
-   * Regular Used Percent
-   */
-  regular_used_percent?: number | null
-  /**
-   * Elastic Used Percent
-   */
-  elastic_used_percent?: number | null
-  /**
-   * Regular Headroom Percent
-   */
-  regular_headroom_percent?: number | null
-  /**
-   * Elastic Headroom Percent
-   */
-  elastic_headroom_percent?: number | null
-  /**
-   * Load Level
-   */
-  load_level?: "low" | "medium" | "high" | "very_high" | "unknown" | "withheld"
-  /**
-   * Has Likely Availability
-   */
-  has_likely_availability?: boolean | null
-  /**
-   * Is Estimated
-   */
-  is_estimated?: boolean
-  /**
-   * Exceeds Regular Cap
-   */
-  exceeds_regular_cap?: boolean
-  /**
-   * Needs Elastic
-   */
-  needs_elastic?: boolean
-  /**
-   * Data Source
-   */
-  data_source?: "confirmed" | "forecast_baseline" | "mixed" | "unknown"
-}
-
-/**
- * CrossDeptFeasibilityInput
- */
-export type CrossDeptFeasibilityInput = {
-  /**
-   * Capability Key
-   */
-  capability_key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Extra Capabilities
-   */
-  extra_capabilities?: Array<ExtraCapabilityFeasibilityInput>
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Estimated Headcount
-   */
-  estimated_headcount?: number | null
-  /**
-   * Estimated Allocation Percent
-   */
-  estimated_allocation_percent?: number | null
-}
-
-/**
- * CrossDeptFeasibilityResult
- */
-export type CrossDeptFeasibilityResult = {
-  /**
-   * Capability Key
-   */
-  capability_key: string
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Allocation Cap Percent
-   */
-  allocation_cap_percent?: number
-  /**
-   * Departments
-   */
-  departments: Array<CrossDeptFeasibilityDepartment>
 }
 
 /**
@@ -2654,6 +2364,10 @@ export type DecisionResult = {
    * Returned Request Id
    */
   returned_request_id: string | null
+  /**
+   * Audit Event Id
+   */
+  audit_event_id?: string | null
 }
 
 /**
@@ -2668,515 +2382,6 @@ export type DelegationView = {
    * Auto Delegates
    */
   auto_delegates: Array<AutoDelegatePublic>
-}
-
-/**
- * DemandAssignment
- */
-export type DemandAssignment = {
-  /**
-   * Proposal Line Id
-   */
-  proposal_line_id?: string | null
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string | null
-  /**
-   * Due Date
-   */
-  due_date: string
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Demand Id
-   */
-  demand_id: string
-  status: AssignmentStatus
-  /**
-   * Closed At
-   */
-  closed_at: string | null
-  /**
-   * Employee Name
-   */
-  employee_name: string
-  /**
-   * Employee Departed
-   */
-  employee_departed: boolean
-}
-
-/**
- * DemandAssignmentList
- */
-export type DemandAssignmentList = {
-  /**
-   * Data
-   */
-  data: Array<
-    DemandAssignment | DepartedDemandAssignment | AnonymousBorrowAssignment
-  >
-  /**
-   * Count
-   */
-  count: number
-}
-
-/**
- * DemandBasis
- */
-export type DemandBasis = {
-  /**
-   * Data
-   */
-  data: Array<DemandBasisPerson>
-  /**
-   * Others
-   */
-  others: Array<DemandOtherPerson>
-  /**
-   * Count
-   */
-  count: number
-  reference: DetailedCapacityReference
-}
-
-/**
- * DemandBasisPerson
- */
-export type DemandBasisPerson = {
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Display Name
-   */
-  display_name: string
-  /**
-   * Employee Code
-   */
-  employee_code: string | null
-  /**
-   * Department Name
-   */
-  department_name: string | null
-  /**
-   * Capability Key
-   */
-  capability_key: string
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Statement
-   */
-  statement: string
-  /**
-   * Level
-   */
-  level: string | null
-  /**
-   * Level Name
-   */
-  level_name: string | null
-  /**
-   * Status
-   */
-  status: "confirmed" | "tentative" | "disputed"
-  /**
-   * Evidence Count
-   */
-  evidence_count: number
-  /**
-   * Latest Evidence At
-   */
-  latest_evidence_at: string | null
-  /**
-   * Latest Evidence Date
-   */
-  latest_evidence_date: string | null
-  published_by: PublisherPublic
-  /**
-   * Published At
-   */
-  published_at: string
-  workload: WorkloadPublic
-}
-
-/**
- * DemandEventKind
- */
-export type DemandEventKind =
-  | "submitted"
-  | "replied"
-  | "follow_up"
-  | "accepted"
-  | "withdrawn"
-  | "commitment_changed"
-  | "committed"
-  | "proposal_failed"
-
-/**
- * DemandEventPublic
- */
-export type DemandEventPublic = {
-  kind: DemandEventKind
-  /**
-   * Text
-   */
-  text: string
-  /**
-   * Created At
-   */
-  created_at: string
-  /**
-   * Via
-   */
-  via: string
-  outcome?: DemandOutcome | null
-  /**
-   * Start Date
-   */
-  start_date?: string | null
-  /**
-   * End Date
-   */
-  end_date?: string | null
-  basis?: CapacityReference | null
-  /**
-   * Responder Name
-   */
-  responder_name?: string | null
-  /**
-   * Previous End Date
-   */
-  previous_end_date?: string | null
-  /**
-   * Revision
-   */
-  revision?: number | null
-}
-
-/**
- * DemandExtraCapability
- */
-export type DemandExtraCapability = {
-  /**
-   * Key
-   */
-  key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Required
-   */
-  required: boolean
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Minimum Level Label
-   */
-  minimum_level_label: string | null
-}
-
-/**
- * DemandHistory
- */
-export type DemandHistory = {
-  /**
-   * Proposals
-   */
-  proposals: Array<ProposalDecision>
-  /**
-   * Events
-   */
-  events: Array<DemandHistoryEvent>
-  /**
-   * Snapshots
-   */
-  snapshots?: Array<SnapshotDecision>
-}
-
-/**
- * DemandHistoryEvent
- */
-export type DemandHistoryEvent = {
-  kind: DemandEventKind
-  /**
-   * Text
-   */
-  text: string | null
-  /**
-   * Created At
-   */
-  created_at: string
-  outcome: DemandOutcome | null
-  /**
-   * Reason Code
-   */
-  reason_code: string | null
-}
-
-/**
- * DemandInput
- */
-export type DemandInput = {
-  /**
-   * Target Department Id
-   */
-  target_department_id: string
-  /**
-   * Capability Key
-   */
-  capability_key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Headcount
-   */
-  headcount?: number | null
-  /**
-   * Allocation Percent
-   */
-  allocation_percent?: number | null
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Description
-   */
-  description: string
-  /**
-   * Requesting Department Id
-   */
-  requesting_department_id: string
-}
-
-/**
- * DemandList
- */
-export type DemandList = {
-  /**
-   * Data
-   */
-  data: Array<DemandPublic>
-  /**
-   * Count
-   */
-  count: number
-}
-
-/**
- * DemandOtherPerson
- */
-export type DemandOtherPerson = {
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Display Name
-   */
-  display_name: string
-}
-
-/**
- * DemandOutcome
- */
-export type DemandOutcome = "can_do" | "partial" | "not_now"
-
-/**
- * DemandProject
- */
-export type DemandProject = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Title
-   */
-  title: string
-  /**
-   * Role Name
-   */
-  role_name: string
-  /**
-   * Prerequisites
-   */
-  prerequisites?: Array<ProjectRoleSummary>
-}
-
-/**
- * DemandPublic
- */
-export type DemandPublic = {
-  /**
-   * Target Department Id
-   */
-  target_department_id: string
-  /**
-   * Capability Key
-   */
-  capability_key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Headcount
-   */
-  headcount?: number | null
-  /**
-   * Allocation Percent
-   */
-  allocation_percent?: number | null
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Description
-   */
-  description: string
-  /**
-   * Requesting Department Id
-   */
-  requesting_department_id: string
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  status: DemandStatus
-  /**
-   * Can Reply
-   */
-  can_reply?: boolean
-  /**
-   * Revision
-   */
-  revision: number
-  /**
-   * Created At
-   */
-  created_at: string
-  /**
-   * Extra Capabilities
-   */
-  extra_capabilities?: Array<DemandExtraCapability>
-  /**
-   * Events
-   */
-  events?: Array<DemandEventPublic>
-  /**
-   * Committed Start Date
-   */
-  committed_start_date?: string | null
-  /**
-   * Committed End Date
-   */
-  committed_end_date?: string | null
-  /**
-   * Basis Url
-   */
-  basis_url?: string | null
-  /**
-   * Proposal
-   */
-  proposal?: ProposalDetail | ProposalSummary | null
-  proposal_schedule?: ProposalSchedule | null
-  project?: DemandProject | null
-}
-
-/**
- * DemandStatus
- */
-export type DemandStatus = "submitted" | "replied" | "accepted" | "withdrawn"
-
-/**
- * DemandTrackingRisk
- */
-export type DemandTrackingRisk = {
-  /**
-   * Message
-   */
-  message: string | null
-}
-
-/**
- * DepartedAssignmentCancelled
- */
-export type DepartedAssignmentCancelled = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Status
-   */
-  status: "cancelled"
-}
-
-/**
- * DepartedDemandAssignment
- */
-export type DepartedDemandAssignment = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string | null
-  /**
-   * Due Date
-   */
-  due_date: string
-  /**
-   * Employee Name
-   */
-  employee_name: "已离职员工"
-  /**
-   * Employee Departed
-   */
-  employee_departed: true
 }
 
 /**
@@ -3417,40 +2622,18 @@ export type DependencyOutput = {
    */
   has_cycle?: boolean
   diff_impact?: ImpactDiffOut | null
-}
-
-/**
- * DetailedCapacityReference
- */
-export type DetailedCapacityReference = {
   /**
-   * Department Name
+   * Work Goal Ids
    */
-  department_name: string
+  work_goal_ids?: {
+    [key: string]: string
+  }
   /**
-   * Capability Name
+   * Project Critical Paths
    */
-  capability_name: string
-  /**
-   * Count
-   */
-  count: number
-  /**
-   * Available
-   */
-  available?: number
-  /**
-   * Full
-   */
-  full?: number
-  /**
-   * Overloaded
-   */
-  overloaded?: number
-  /**
-   * Unconfirmed
-   */
-  unconfirmed?: number
+  project_critical_paths?: {
+    [key: string]: Array<string>
+  }
 }
 
 /**
@@ -3676,6 +2859,253 @@ export type DirectReport = {
 }
 
 /**
+ * DispatchAuditListOut
+ */
+export type DispatchAuditListOut = {
+  /**
+   * Items
+   */
+  items?: Array<DispatchAuditOut>
+  /**
+   * Count
+   */
+  count?: number
+}
+
+/**
+ * DispatchAuditOut
+ */
+export type DispatchAuditOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Event Action
+   */
+  event_action: string
+  /**
+   * Action
+   */
+  action: string
+  /**
+   * Trigger
+   */
+  trigger: string
+  /**
+   * Actor
+   */
+  actor: string
+  /**
+   * Affected Projects
+   */
+  affected_projects?: Array<DispatchAuditProjectOut>
+  /**
+   * Affected People
+   */
+  affected_people?: Array<DispatchAuditPersonOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  before?: JsonValue
+  after?: JsonValue
+  /**
+   * Timestamp
+   */
+  timestamp: string
+  /**
+   * Mode
+   */
+  mode: "suggest" | "auto"
+}
+
+/**
+ * DispatchAuditPersonOut
+ */
+export type DispatchAuditPersonOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Role
+   */
+  role?: string | null
+}
+
+/**
+ * DispatchAuditProjectOut
+ */
+export type DispatchAuditProjectOut = {
+  /**
+   * Project Id
+   */
+  project_id?: string | null
+  /**
+   * Title
+   */
+  title: string
+}
+
+/**
+ * DispatchOverviewOut
+ */
+export type DispatchOverviewOut = {
+  /**
+   * Project Loads
+   */
+  project_loads?: Array<ProjectLoadSummaryOut>
+  /**
+   * Suggestions
+   */
+  suggestions?: Array<DispatchSuggestionOut>
+}
+
+/**
+ * DispatchSuggestionKind
+ */
+export type DispatchSuggestionKind =
+  | "wake_downstream"
+  | "critical_path_blocker"
+  | "load_rebalance"
+
+/**
+ * DispatchSuggestionOut
+ */
+export type DispatchSuggestionOut = {
+  /**
+   * Id
+   */
+  id: string
+  /**
+   * Project Id
+   */
+  project_id: string
+  /**
+   * Project Title
+   */
+  project_title?: string
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  suggestion_kind: DispatchSuggestionKind
+  /**
+   * Fingerprint
+   */
+  fingerprint: string
+  status: DispatchSuggestionStatus
+  /**
+   * Is Critical
+   */
+  is_critical?: boolean
+  /**
+   * Auto Executable
+   */
+  auto_executable?: boolean
+  /**
+   * Action Summary
+   */
+  action_summary: string
+  /**
+   * Reason
+   */
+  reason?: string
+  /**
+   * Expected Benefit
+   */
+  expected_benefit?: string
+  /**
+   * Affected Projects
+   */
+  affected_projects?: Array<DispatchAuditProjectOut>
+  /**
+   * Affected People
+   */
+  affected_people?: Array<DispatchAuditPersonOut>
+  /**
+   * Before Snapshot
+   */
+  before_snapshot?: {
+    [key: string]: JsonValue
+  }
+  /**
+   * After Snapshot
+   */
+  after_snapshot?: {
+    [key: string]: JsonValue
+  }
+  /**
+   * Audit Event Id
+   */
+  audit_event_id?: string | null
+  /**
+   * Resolved By User Id
+   */
+  resolved_by_user_id?: string | null
+  /**
+   * Resolved At
+   */
+  resolved_at?: string | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Created At
+   */
+  created_at: string
+}
+
+/**
+ * DispatchSuggestionStatus
+ */
+export type DispatchSuggestionStatus =
+  | "pending"
+  | "adopted"
+  | "auto_executed"
+  | "ignored"
+
+/**
+ * DisplacedProjectOut
+ */
+export type DisplacedProjectOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Project Name
+   */
+  project_name: string
+  /**
+   * Is Critical Path
+   */
+  is_critical_path?: boolean
+  /**
+   * Delay Workdays
+   */
+  delay_workdays?: number
+  /**
+   * Goal Owner Name
+   */
+  goal_owner_name?: string | null
+  /**
+   * Goal Owner Approval Missing
+   */
+  goal_owner_approval_missing?: boolean
+  /**
+   * Affected Employee Names
+   */
+  affected_employee_names?: Array<string>
+}
+
+/**
  * DraftBody
  */
 export type DraftBody = {
@@ -3683,6 +3113,31 @@ export type DraftBody = {
    * Scope
    */
   scope: "all" | "failed"
+}
+
+/**
+ * DraftCardMemberOut
+ */
+export type DraftCardMemberOut = {
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Ops
+   */
+  ops?: Array<{
+    [key: string]: JsonValue
+  }>
+  /**
+   * Note
+   */
+  note?: string
 }
 
 /**
@@ -3696,11 +3151,12 @@ export type DraftCardOut = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
   /**
    * Goal Title
    */
   goal_title: string
+  new_goal?: NewGoalDraftInput | null
   /**
    * Title
    */
@@ -3727,6 +3183,14 @@ export type DraftCardOut = {
    * Submittable
    */
   submittable?: boolean
+  /**
+   * Is Group
+   */
+  is_group?: boolean
+  /**
+   * Members
+   */
+  members?: Array<DraftCardMemberOut>
 }
 
 /**
@@ -4160,131 +3624,6 @@ export type EvidenceTitle = {
 }
 
 /**
- * ExtensionDecisionInput
- */
-export type ExtensionDecisionInput = {
-  /**
-   * Approve
-   */
-  approve: boolean
-  /**
-   * Note
-   */
-  note?: string | null
-  /**
-   * New Committed End Date
-   */
-  new_committed_end_date?: string | null
-  /**
-   * Commitment Note
-   */
-  commitment_note?: string | null
-}
-
-/**
- * ExtensionInput
- */
-export type ExtensionInput = {
-  /**
-   * Requested Due Date
-   */
-  requested_due_date: string
-  /**
-   * Reason
-   */
-  reason: string
-}
-
-/**
- * ExtensionList
- */
-export type ExtensionList = {
-  /**
-   * Data
-   */
-  data: Array<ExtensionPublic>
-  /**
-   * Count
-   */
-  count: number
-}
-
-/**
- * ExtensionPublic
- */
-export type ExtensionPublic = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Assignment Id
-   */
-  assignment_id: string
-  /**
-   * Employee Name
-   */
-  employee_name: string
-  /**
-   * Commitment Confirmer Names
-   */
-  commitment_confirmer_names?: Array<string>
-  /**
-   * On Behalf Of Name
-   */
-  on_behalf_of_name?: string | null
-  /**
-   * Reviewer Names
-   */
-  reviewer_names?: Array<string>
-  /**
-   * Demand Id
-   */
-  demand_id: string
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Current Due Date
-   */
-  current_due_date: string
-  /**
-   * Committed End Date
-   */
-  committed_end_date: string | null
-  /**
-   * Requested Due Date
-   */
-  requested_due_date: string
-  /**
-   * Reason
-   */
-  reason: string
-  status: CapacityRequestStatus
-  /**
-   * Created At
-   */
-  created_at: string
-  /**
-   * Decided By User Id
-   */
-  decided_by_user_id: string | null
-  /**
-   * Decided For User Id
-   */
-  decided_for_user_id: string | null
-  /**
-   * Decision Note
-   */
-  decision_note: string | null
-  /**
-   * Decided At
-   */
-  decided_at: string | null
-}
-
-/**
  * ExternalIdentitiesPublic
  */
 export type ExternalIdentitiesPublic = {
@@ -4343,42 +3682,6 @@ export type ExternalIdentityPublic = {
 }
 
 /**
- * ExtraCapability
- */
-export type ExtraCapability = {
-  /**
-   * Key
-   */
-  key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Required
-   */
-  required: boolean
-}
-
-/**
- * ExtraCapabilityFeasibilityInput
- */
-export type ExtraCapabilityFeasibilityInput = {
-  /**
-   * Key
-   */
-  key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Required
-   */
-  required?: boolean
-}
-
-/**
  * FailedEmployee
  */
 export type FailedEmployee = {
@@ -4429,8 +3732,6 @@ export type FeasibilityCard = {
    */
   departments: Array<FeasibilityDepartmentItem>
 }
-
-export type FeasibilityConclusion = "can_do" | "later" | "cannot_do"
 
 /**
  * FeasibilityDepartmentItem
@@ -4556,36 +3857,6 @@ export type FeasibilityOutput = {
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
-}
-
-/**
- * FeedbackAssignment
- */
-export type FeedbackAssignment = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Employee Name
-   */
-  employee_name: string
-  /**
-   * Demand Title
-   */
-  demand_title: string
-  /**
-   * Due Date
-   */
-  due_date: string
-  /**
-   * Default Keys
-   */
-  default_keys: Array<string>
-  /**
-   * Has Feedback
-   */
-  has_feedback: boolean
 }
 
 /**
@@ -5110,6 +4381,10 @@ export type GoalCreateInput = {
    * Origin
    */
   origin?: string
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing"
 }
 
 /**
@@ -5169,11 +4444,87 @@ export type GoalDetail = {
    * Created At
    */
   created_at: string
+  /**
+   * Plan Goal Id
+   */
+  plan_goal_id?: string | null
+  /**
+   * Plan Goal Title
+   */
+  plan_goal_title?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
+  /**
+   * Can Manage
+   */
+  can_manage?: boolean
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: string
+  /**
+   * Stage Count
+   */
+  stage_count?: number
+  /**
+   * Current Stage Index
+   */
+  current_stage_index?: number | null
+  /**
+   * Current Stage Title
+   */
+  current_stage_title?: string | null
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+  /**
+   * Blocked Count
+   */
+  blocked_count?: number
+  /**
+   * Expected End Date
+   */
+  expected_end_date?: string | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
+   * Pending Approval Count
+   */
+  pending_approval_count?: number
+  /**
+   * Pending Approver Count
+   */
+  pending_approver_count?: number
+  /**
+   * Is Bot Draft
+   */
+  is_bot_draft?: boolean
+  /**
+   * Draft Card Id
+   */
+  draft_card_id?: string | null
+  /**
+   * Draft Is Group
+   */
+  draft_is_group?: boolean
+  /**
+   * Bot Session Id
+   */
+  bot_session_id?: string | null
   visibility_mode: VisibilityMode
   /**
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+  /**
+   * Stages
+   */
+  stages?: Array<GoalStageOut>
   /**
    * Works
    */
@@ -5186,6 +4537,10 @@ export type GoalDetail = {
    * Commitments
    */
   commitments?: Array<GoalCommitmentOut>
+  /**
+   * Stuck Alerts
+   */
+  stuck_alerts?: Array<PlanStuckAlertOut>
 }
 
 /**
@@ -5208,6 +4563,60 @@ export type GoalImpact = {
    * Delay Days
    */
   delay_days: number
+}
+
+/**
+ * GoalPatchInput
+ */
+export type GoalPatchInput = {
+  /**
+   * Title
+   */
+  title?: string | null
+  /**
+   * Description
+   */
+  description?: string | null
+  /**
+   * Target Start
+   */
+  target_start?: string | null
+  /**
+   * Target End
+   */
+  target_end?: string | null
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing" | null
+  /**
+   * Expected Revision
+   */
+  expected_revision?: number | null
+  /**
+   * Extend Project Dates
+   */
+  extend_project_dates?: boolean
+  /**
+   * Upsert Stages
+   */
+  upsert_stages?: Array<StageUpsertInput>
+  /**
+   * Delete Stage Ids
+   */
+  delete_stage_ids?: Array<string>
+  /**
+   * Upsert Works
+   */
+  upsert_works?: Array<WorkUpsertInput>
+  /**
+   * Delete Work Ids
+   */
+  delete_work_ids?: Array<string>
+  /**
+   * Upsert Relations
+   */
+  upsert_relations?: Array<RelationUpsertInput>
 }
 
 /**
@@ -5290,6 +4699,52 @@ export type GoalSchedule = {
 }
 
 /**
+ * GoalStageOut
+ */
+export type GoalStageOut = {
+  /**
+   * Id
+   */
+  id?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Is Implicit
+   */
+  is_implicit?: boolean
+  /**
+   * Work Ids
+   */
+  work_ids?: Array<string>
+  /**
+   * Status
+   */
+  status?: "completed" | "in_progress" | "not_started"
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+}
+
+/**
  * GoalStatus
  */
 export type GoalStatus = "draft" | "active" | "completed" | "cancelled"
@@ -5351,6 +4806,78 @@ export type GoalSummary = {
    * Created At
    */
   created_at: string
+  /**
+   * Plan Goal Id
+   */
+  plan_goal_id?: string | null
+  /**
+   * Plan Goal Title
+   */
+  plan_goal_title?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
+  /**
+   * Can Manage
+   */
+  can_manage?: boolean
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: string
+  /**
+   * Stage Count
+   */
+  stage_count?: number
+  /**
+   * Current Stage Index
+   */
+  current_stage_index?: number | null
+  /**
+   * Current Stage Title
+   */
+  current_stage_title?: string | null
+  /**
+   * Progress Percent
+   */
+  progress_percent?: number
+  /**
+   * Blocked Count
+   */
+  blocked_count?: number
+  /**
+   * Expected End Date
+   */
+  expected_end_date?: string | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
+   * Pending Approval Count
+   */
+  pending_approval_count?: number
+  /**
+   * Pending Approver Count
+   */
+  pending_approver_count?: number
+  /**
+   * Is Bot Draft
+   */
+  is_bot_draft?: boolean
+  /**
+   * Draft Card Id
+   */
+  draft_card_id?: string | null
+  /**
+   * Draft Is Group
+   */
+  draft_is_group?: boolean
+  /**
+   * Bot Session Id
+   */
+  bot_session_id?: string | null
 }
 
 /**
@@ -5397,6 +4924,51 @@ export type GoalWorkOut = {
    */
   allocation_percent?: number | null
   status: WorkStatus
+  /**
+   * Is Stage
+   */
+  is_stage?: boolean
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Draft Spec
+   */
+  draft_spec?: {
+    [key: string]: JsonValue
+  } | null
+  /**
+   * Has Execution Commitment
+   */
+  has_execution_commitment?: boolean
+  /**
+   * Display Status
+   */
+  display_status?:
+    | "completed"
+    | "in_progress"
+    | "stuck"
+    | "accepted"
+    | "waiting_confirm"
+    | "missing_person"
+    | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
+   * Stuck Reason
+   */
+  stuck_reason?: string | null
+  /**
+   * Pending Assignees
+   */
+  pending_assignees?: Array<string>
 }
 
 /**
@@ -5579,6 +5151,10 @@ export type IdleCapabilityPerson = {
    * Total Free Regular Percent Weeks
    */
   total_free_regular_percent_weeks: number
+  /**
+   * Capability Statuses
+   */
+  capability_statuses?: Array<[string, "confirmed" | "tentative"]>
 }
 
 /**
@@ -5766,59 +5342,197 @@ export type InboxChangeItemDetail = {
 }
 
 /**
+ * InboxCollabInvitationDetail
+ */
+export type InboxCollabInvitationDetail = {
+  /**
+   * Patch Id
+   */
+  patch_id: string
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  /**
+   * Proposer Name
+   */
+  proposer_name: string
+  /**
+   * Patch Status
+   */
+  patch_status: string
+  /**
+   * Fail Reason
+   */
+  fail_reason?: string | null
+  /**
+   * Can Decide
+   */
+  can_decide?: boolean
+  /**
+   * Is Self Consent
+   */
+  is_self_consent?: boolean
+  /**
+   * Is Manager Approval
+   */
+  is_manager_approval?: boolean
+  /**
+   * Is Group
+   */
+  is_group?: boolean
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * My Decision
+   */
+  my_decision?: string | null
+  /**
+   * My Rejection Reason
+   */
+  my_rejection_reason?: string | null
+  /**
+   * Items
+   */
+  items?: Array<InboxCollabInvitationItem>
+  /**
+   * Workload Unknown
+   */
+  workload_unknown?: boolean
+  /**
+   * Current Percent
+   */
+  current_percent?: number | null
+  /**
+   * Current Days Per Week
+   */
+  current_days_per_week?: number | null
+  /**
+   * Added Days Per Week
+   */
+  added_days_per_week?: number | null
+  /**
+   * After Percent
+   */
+  after_percent?: number | null
+  /**
+   * After Days Per Week
+   */
+  after_days_per_week?: number | null
+  /**
+   * Overloaded
+   */
+  overloaded?: boolean
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+}
+
+/**
+ * InboxCollabInvitationItem
+ */
+export type InboxCollabInvitationItem = {
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Index
+   */
+  stage_index?: number | null
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string | null
+  /**
+   * Stage Start
+   */
+  stage_start?: string | null
+  /**
+   * Stage End
+   */
+  stage_end?: string | null
+  /**
+   * Previous Window Start
+   */
+  previous_window_start?: string | null
+  /**
+   * Previous Window End
+   */
+  previous_window_end?: string | null
+  /**
+   * Window Start
+   */
+  window_start?: string | null
+  /**
+   * Window End
+   */
+  window_end?: string | null
+  /**
+   * Role In Work
+   */
+  role_in_work?: string
+  /**
+   * Days Per Week
+   */
+  days_per_week?: number | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number | null
+  /**
+   * Mentor Name
+   */
+  mentor_name?: string | null
+  /**
+   * Mentor Days Per Week
+   */
+  mentor_days_per_week?: number | null
+  /**
+   * Mentee Name
+   */
+  mentee_name?: string | null
+  /**
+   * Subject Employee Name
+   */
+  subject_employee_name?: string | null
+  /**
+   * Person Redacted
+   */
+  person_redacted?: boolean
+  /**
+   * Is Own
+   */
+  is_own?: boolean
+  /**
+   * Is Shift
+   */
+  is_shift?: boolean
+}
+
+/**
  * InboxDetail
  */
 export type InboxDetail = {
   item: InboxPublic
   profile_request?: InboxProfileRequestDetail | null
   workload_request?: InboxWorkloadRequestDetail | null
-  extension_request?: InboxExtensionRequestDetail | null
-}
-
-/**
- * InboxExtensionRequestDetail
- */
-export type InboxExtensionRequestDetail = {
-  /**
-   * Request Id
-   */
-  request_id: string
-  /**
-   * Status
-   */
-  status: "pending" | "approved" | "returned"
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Before Due Date
-   */
-  before_due_date?: string | null
-  /**
-   * Requested Due Date
-   */
-  requested_due_date: string
-  /**
-   * New Due Date
-   */
-  new_due_date?: string | null
-  /**
-   * Reason
-   */
-  reason: string
-  /**
-   * Decision Note
-   */
-  decision_note?: string | null
-  /**
-   * Decided At
-   */
-  decided_at?: string | null
-  /**
-   * Reviewer Name
-   */
-  reviewer_name?: string | null
+  collab_invitation?: InboxCollabInvitationDetail | null
 }
 
 /**
@@ -5915,15 +5629,23 @@ export type InboxPublic = {
    * Workload Request Id
    */
   workload_request_id?: string | null
-  /**
-   * Extension Request Id
-   */
-  extension_request_id?: string | null
   target_type?: InboxTargetType | null
   /**
    * Target Id
    */
   target_id?: string | null
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Is Self Consent
+   */
+  is_self_consent?: boolean
+  /**
+   * Is Manager Approval
+   */
+  is_manager_approval?: boolean
   /**
    * Message
    */
@@ -5955,6 +5677,10 @@ export type InboxReadAllInput = {
    */
   unread_only?: boolean
   kind?: InboxKind | null
+  /**
+   * Notifications Only
+   */
+  notifications_only?: boolean
 }
 
 /**
@@ -5981,6 +5707,9 @@ export type InboxTargetType =
   | "reviews_workload"
   | "reviews_demand"
   | "assistant_admin"
+  | "collab_patch"
+  | "collab_patch_adjust"
+  | "collab_dispatch"
 
 /**
  * InboxWorkloadRequestDetail
@@ -6470,6 +6199,32 @@ export type MembershipPublic = {
 }
 
 /**
+ * MentorRecommendationOut
+ */
+export type MentorRecommendationOut = {
+  /**
+   * Mentor Employee Id
+   */
+  mentor_employee_id: string
+  /**
+   * Mentor Name
+   */
+  mentor_name: string
+  /**
+   * Mentor Days Per Week
+   */
+  mentor_days_per_week?: number
+  /**
+   * Mentor Checked
+   */
+  mentor_checked?: boolean
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+}
+
+/**
  * Message
  */
 export type Message = {
@@ -6602,75 +6357,6 @@ export type ModelSettingUpdate = {
 }
 
 /**
- * MyAssignment
- */
-export type MyAssignment = {
-  /**
-   * Proposal Line Id
-   */
-  proposal_line_id?: string | null
-  /**
-   * Employee Id
-   */
-  employee_id: string
-  /**
-   * Allocation Percent
-   */
-  allocation_percent: number
-  /**
-   * Start Date
-   */
-  start_date: string | null
-  /**
-   * Due Date
-   */
-  due_date: string
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Demand Id
-   */
-  demand_id: string
-  status: AssignmentStatus
-  /**
-   * Closed At
-   */
-  closed_at: string | null
-  /**
-   * Reviewer Names
-   */
-  reviewer_names: Array<string>
-  /**
-   * Requesting Department Name
-   */
-  requesting_department_name: string
-  /**
-   * Capability Name
-   */
-  capability_name: string
-  /**
-   * Description
-   */
-  description: string
-}
-
-/**
- * MyAssignmentList
- */
-export type MyAssignmentList = {
-  /**
-   * Data
-   */
-  data: Array<MyAssignment>
-  /**
-   * Count
-   */
-  count: number
-}
-
-/**
  * MyWorkload
  */
 export type MyWorkload = {
@@ -6690,6 +6376,14 @@ export type MyWorkload = {
    * Department Name
    */
   department_name: string | null
+  /**
+   * Parent Department Id
+   */
+  parent_department_id?: string | null
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
   /**
    * Jira Task Count
    */
@@ -6741,6 +6435,38 @@ export type MyWorkload = {
    * Reviewer Names
    */
   reviewer_names: Array<string>
+}
+
+/**
+ * NewGoalDraftInput
+ *
+ * Validated draft payload for creating a new CollabGoal atomically with a patch.
+ */
+export type NewGoalDraftInput = {
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Description
+   */
+  description?: string
+  /**
+   * Target Start
+   */
+  target_start: string
+  /**
+   * Target End
+   */
+  target_end: string
+  /**
+   * Priority
+   */
+  priority?: number
+  /**
+   * Context Department Id
+   */
+  context_department_id?: string | null
 }
 
 /**
@@ -6801,79 +6527,6 @@ export type Onboard = {
    * Hire Date
    */
   hire_date?: string | null
-}
-
-/**
- * OptionInput
- */
-export type OptionInput = {
-  /**
-   * Assignees
-   */
-  assignees: Array<AssigneeInput>
-  /**
-   * Locked Employee Ids
-   */
-  locked_employee_ids?: Array<string>
-}
-
-/**
- * OptionKind
- */
-export type OptionKind =
-  | "direct"
-  | "newcomer"
-  | "borrow"
-  | "delay"
-  | "reduce_scope"
-  | "phased"
-  | "optimized"
-  | "custom"
-
-/**
- * OptionPublic
- */
-export type OptionPublic = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Snapshot Id
-   */
-  snapshot_id: string
-  kind: OptionKind
-  /**
-   * Params
-   */
-  params: {
-    [key: string]: JsonValue
-  }
-  verdict: PlanVerdict
-  /**
-   * Findings
-   */
-  findings: Array<{
-    [key: string]: JsonValue
-  }>
-  /**
-   * Summary
-   */
-  summary: {
-    [key: string]: JsonValue
-  }
-  /**
-   * Created At
-   */
-  created_at: string
-  /**
-   * Kind Label
-   */
-  readonly kind_label: string
-  /**
-   * Verdict Label
-   */
-  readonly verdict_label: string
 }
 
 /**
@@ -7015,6 +6668,28 @@ export type PasswordOutput = {
 }
 
 /**
+ * PatchAdjustRequestInput
+ */
+export type PatchAdjustRequestInput = {
+  /**
+   * Message
+   */
+  message: string
+  /**
+   * Suggested Days Per Week
+   */
+  suggested_days_per_week?: number | null
+  /**
+   * Suggested Start
+   */
+  suggested_start?: string | null
+  /**
+   * Suggested End
+   */
+  suggested_end?: string | null
+}
+
+/**
  * PatchApprovalOut
  */
 export type PatchApprovalOut = {
@@ -7072,12 +6747,245 @@ export type PatchDecideInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+  /**
+   * Self Workload Percent
+   */
+  self_workload_percent?: number | null
+}
+
+/**
+ * PatchGroupInput
+ */
+export type PatchGroupInput = {
+  /**
+   * Members
+   */
+  members: Array<PatchGroupMemberInput>
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Source Patch Group Id
+   */
+  source_patch_group_id?: string | null
+}
+
+/**
+ * PatchGroupMemberInput
+ */
+export type PatchGroupMemberInput = {
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Ops
+   */
+  ops: Array<JsonValue>
+  /**
+   * Note
+   */
+  note?: string
+  kind?: PatchKind
+}
+
+/**
+ * PatchGroupMemberPreviewOut
+ */
+export type PatchGroupMemberPreviewOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Expected Approvals
+   */
+  expected_approvals?: Array<PreviewApproval>
+  /**
+   * Can Direct Commit
+   */
+  can_direct_commit: boolean
+}
+
+/**
+ * PatchGroupMemberSummary
+ */
+export type PatchGroupMemberSummary = {
+  /**
+   * Patch Id
+   */
+  patch_id: string
+  /**
+   * Goal Id
+   */
+  goal_id?: string | null
+  /**
+   * Goal Title
+   */
+  goal_title?: string
+  status: PatchStatus
+  /**
+   * Fail Reason
+   */
+  fail_reason?: string | null
+}
+
+/**
+ * PatchGroupOut
+ */
+export type PatchGroupOut = {
+  /**
+   * Patch Group Id
+   */
+  patch_group_id: string
+  status: PatchStatus
+  /**
+   * Patches
+   */
+  patches: Array<PatchOut>
+}
+
+/**
+ * PatchGroupPreviewInput
+ *
+ * Preview request: a verified persisted group may exceed the ordinary member cap.
+ */
+export type PatchGroupPreviewInput = {
+  /**
+   * Members
+   */
+  members: Array<PatchGroupMemberInput>
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+  /**
+   * Source Patch Group Id
+   */
+  source_patch_group_id?: string | null
+}
+
+/**
+ * PatchGroupPreviewOut
+ */
+export type PatchGroupPreviewOut = {
+  /**
+   * Verdict
+   */
+  verdict: string
+  /**
+   * Is Feasible
+   */
+  is_feasible: boolean
+  /**
+   * Hard Findings
+   */
+  hard_findings?: Array<PreviewFinding>
+  /**
+   * Soft Risks
+   */
+  soft_risks?: Array<PreviewFinding>
+  feasibility: FeasibilityOutput
+  /**
+   * Can Direct Commit
+   */
+  can_direct_commit: boolean
+  /**
+   * Graph Fingerprint
+   */
+  graph_fingerprint: string
+  /**
+   * Committable
+   */
+  committable?: boolean
+  /**
+   * Non Committable Codes
+   */
+  non_committable_codes?: Array<string>
+  diff_impact?: ImpactDiffOut | null
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+  /**
+   * Members
+   */
+  members?: Array<PatchGroupMemberPreviewOut>
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
 }
 
 /**
  * PatchKind
  */
 export type PatchKind = "propose" | "adjust" | "feedback_response" | "cancel"
+
+/**
+ * PatchLoadImpactOut
+ */
+export type PatchLoadImpactOut = {
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Before Percent
+   */
+  before_percent?: number | null
+  /**
+   * After Percent
+   */
+  after_percent?: number | null
+  /**
+   * Regular Cap
+   */
+  regular_cap?: number
+  /**
+   * Elastic Cap
+   */
+  elastic_cap?: number
+  /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
+   * Exceeds Effective Cap
+   */
+  exceeds_effective_cap?: boolean
+  /**
+   * Exceeds Hard Cap
+   */
+  exceeds_hard_cap?: boolean
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
+  /**
+   * Self Report Base Percent
+   */
+  self_report_base_percent?: number | null
+}
 
 /**
  * PatchOut
@@ -7090,11 +6998,20 @@ export type PatchOut = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
   /**
    * Goal Title
    */
   goal_title?: string
+  new_goal?: NewGoalDraftInput | null
+  /**
+   * Patch Group Id
+   */
+  patch_group_id?: string | null
+  /**
+   * Group Members
+   */
+  group_members?: Array<PatchGroupMemberSummary>
   kind: PatchKind
   status: PatchStatus
   /**
@@ -7107,6 +7024,12 @@ export type PatchOut = {
   ops?: Array<{
     [key: string]: JsonValue
   }>
+  /**
+   * Stage Titles
+   */
+  stage_titles?: {
+    [key: string]: string
+  }
   /**
    * Allow Elastic
    */
@@ -7143,11 +7066,35 @@ export type PatchOut = {
    * My Pending Roles
    */
   my_pending_roles?: Array<ApprovalRole>
+  /**
+   * Acting For Name
+   */
+  acting_for_name?: string | null
   visibility_mode?: VisibilityMode
   /**
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Required Approvals
+   */
+  required_approvals?: Array<PatchRequiredApprovalOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
+  /**
+   * Impact Available
+   */
+  impact_available?: boolean
 }
 
 /**
@@ -7157,7 +7104,8 @@ export type PatchPreviewInput = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
+  new_goal?: NewGoalDraftInput | null
   /**
    * Ops
    */
@@ -7184,6 +7132,7 @@ export type PatchPreviewOut = {
    * Goal Id
    */
   goal_id: string
+  new_goal?: NewGoalDraftInput | null
   /**
    * Verdict
    */
@@ -7226,6 +7175,18 @@ export type PatchPreviewOut = {
    * Has Redacted Cross Department
    */
   has_redacted_cross_department?: boolean
+  /**
+   * Displaced Projects
+   */
+  displaced_projects?: Array<DisplacedProjectOut>
+  /**
+   * Safe Alternatives
+   */
+  safe_alternatives?: Array<SafeAlternativeOut>
+  /**
+   * Load Impact
+   */
+  load_impact?: Array<PatchLoadImpactOut>
 }
 
 /**
@@ -7237,7 +7198,8 @@ export type PatchProposeInput = {
   /**
    * Goal Id
    */
-  goal_id: string
+  goal_id?: string | null
+  new_goal?: NewGoalDraftInput | null
   /**
    * Ops
    */
@@ -7251,6 +7213,33 @@ export type PatchProposeInput = {
    * Allow Elastic
    */
   allow_elastic?: boolean
+}
+
+/**
+ * PatchRequiredApprovalOut
+ */
+export type PatchRequiredApprovalOut = {
+  approval_role: ApprovalRole
+  /**
+   * Subject Employee Id
+   */
+  subject_employee_id?: string | null
+  /**
+   * Subject Employee Name
+   */
+  subject_employee_name?: string | null
+  /**
+   * Decision
+   */
+  decision: "pending" | "approved" | "rejected" | "not_reached"
+  /**
+   * Reason
+   */
+  reason?: string | null
+  /**
+   * Is Redacted
+   */
+  is_redacted?: boolean
 }
 
 /**
@@ -7432,6 +7421,14 @@ export type PersonWeekLoad = {
    * Work Loads
    */
   work_loads: Array<[string, number]>
+  /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
+   * Hold Percent
+   */
+  hold_percent?: number
 }
 
 /**
@@ -7454,6 +7451,53 @@ export type PersonWorkloadSummary = {
    * Free Windows
    */
   free_windows: Array<[string, number]>
+}
+
+/**
+ * PlanAiApplyInput
+ *
+ * Web-only confirmation or cancellation for an AI plan diff/compare card.
+ */
+export type PlanAiApplyInput = {
+  /**
+   * Session Id
+   */
+  session_id: string
+  /**
+   * Card Id
+   */
+  card_id: string
+  /**
+   * Action
+   */
+  action?: "confirm" | "cancel"
+  /**
+   * Option Key
+   */
+  option_key?: "fastest" | "balanced" | "mentoring" | null
+  /**
+   * Expected Revision
+   */
+  expected_revision?: number | null
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+}
+
+/**
+ * PlanAiApplyOut
+ */
+export type PlanAiApplyOut = {
+  /**
+   * Status
+   */
+  status: "confirmed" | "cancelled"
+  goal?: GoalDetail | null
+  /**
+   * Highlighted Work Ids
+   */
+  highlighted_work_ids?: Array<string>
 }
 
 /**
@@ -7484,63 +7528,375 @@ export type PlanCard = {
 }
 
 /**
- * PlanReplyInput
+ * PlanChangeCard
  */
-export type PlanReplyInput = {
+export type PlanChangeCard = {
   /**
-   * Option Id
+   * Type
    */
-  option_id?: string | null
+  type?: "plan_change_card"
   /**
-   * Outside Basis
+   * Card Id
    */
-  outside_basis?: boolean
-  outcome: DemandOutcome
+  card_id?: string
   /**
-   * Reason Code
+   * Goal Id
    */
-  reason_code?:
-    | "capacity"
-    | "skill"
-    | "timing"
-    | "priority"
-    | "scope"
-    | "other"
+  goal_id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Diffs
+   */
+  diffs: Array<PlanDiffItem>
+  /**
+   * Before Start Date
+   */
+  before_start_date?: string | null
+  /**
+   * After Start Date
+   */
+  after_start_date?: string | null
+  /**
+   * Before End Date
+   */
+  before_end_date?: string | null
+  /**
+   * After End Date
+   */
+  after_end_date?: string | null
+  /**
+   * Affected People
+   */
+  affected_people?: Array<string>
+  /**
+   * Consent People
+   */
+  consent_people?: Array<string>
+  /**
+   * Notice Only People
+   */
+  notice_only_people?: Array<string>
+  /**
+   * Candidate Ids
+   */
+  candidate_ids?: Array<string>
+  /**
+   * Stuck Action
+   */
+  stuck_action?: "add_person" | "delay_next_stage" | "shift_week" | null
+  /**
+   * Change Kind
+   */
+  change_kind?:
+    | "add_person"
+    | "replace_person"
+    | "remove_person"
+    | "delay_next_stage"
     | null
   /**
-   * Start Date
+   * Replace Employee Ids
    */
-  start_date?: string | null
+  replace_employee_ids?: Array<string>
   /**
-   * End Date
+   * Target Work Id
    */
-  end_date?: string | null
+  target_work_id?: string | null
   /**
-   * Text
+   * Displaced Projects
    */
-  text: string
+  displaced_projects?: Array<DisplacedProjectOut>
   /**
-   * Revision
+   * Safe Alternatives
    */
-  revision: number
+  safe_alternatives?: Array<SafeAlternativeOut>
   /**
-   * Lender Department Id
+   * Impact Unverified
    */
-  lender_department_id?: string | null
+  impact_unverified?: boolean
   /**
-   * Borrow Headcount
+   * Status
    */
-  borrow_headcount?: number | null
+  status?: "pending" | "confirmed" | "cancelled" | "stale"
+  /**
+   * Result
+   */
+  result?: string | null
 }
 
 /**
- * PlanVerdict
+ * PlanCompareCard
  */
-export type PlanVerdict =
-  | "feasible"
-  | "conditional"
-  | "infeasible"
-  | "insufficient_data"
+export type PlanCompareCard = {
+  /**
+   * Type
+   */
+  type?: "plan_compare_card"
+  /**
+   * Card Id
+   */
+  card_id?: string
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Options
+   */
+  options: Array<PlanCompareOption>
+  /**
+   * Selected Key
+   */
+  selected_key?: "fastest" | "balanced" | "mentoring" | null
+  /**
+   * Status
+   */
+  status?: "pending" | "confirmed" | "cancelled" | "stale"
+  /**
+   * Result
+   */
+  result?: string | null
+}
+
+/**
+ * PlanCompareOption
+ */
+export type PlanCompareOption = {
+  /**
+   * Key
+   */
+  key: "fastest" | "balanced" | "mentoring"
+  /**
+   * Label
+   */
+  label: string
+  /**
+   * Duration Days
+   */
+  duration_days: number
+  /**
+   * Peak Load Percent
+   */
+  peak_load_percent?: number | null
+  /**
+   * Mentor Pair Count
+   */
+  mentor_pair_count?: number
+  /**
+   * Unassigned Count
+   */
+  unassigned_count?: number
+  /**
+   * Summary
+   */
+  summary: string
+  /**
+   * Differences
+   */
+  differences?: Array<string>
+  /**
+   * Work Diffs
+   */
+  work_diffs?: Array<PlanCompareWorkDiff>
+}
+
+/**
+ * PlanCompareWorkDiff
+ */
+export type PlanCompareWorkDiff = {
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Assignee State
+   */
+  assignee_state: "assigned" | "unassigned" | "redacted"
+  /**
+   * Assignee Name
+   */
+  assignee_name?: string | null
+  /**
+   * Mentor Name
+   */
+  mentor_name?: string | null
+}
+
+/**
+ * PlanDiffItem
+ */
+export type PlanDiffItem = {
+  /**
+   * Label
+   */
+  label: string
+  /**
+   * Before
+   */
+  before: string
+  /**
+   * After
+   */
+  after: string
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Kind
+   */
+  kind?: "project_title" | "project_dates" | "stage" | "work" | "summary"
+  /**
+   * Change Type
+   */
+  change_type?: "added" | "updated" | "removed"
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Before Stage Title
+   */
+  before_stage_title?: string | null
+  /**
+   * After Stage Title
+   */
+  after_stage_title?: string | null
+  /**
+   * Before Title
+   */
+  before_title?: string | null
+  /**
+   * After Title
+   */
+  after_title?: string | null
+  /**
+   * Before Window
+   */
+  before_window?: string | null
+  /**
+   * After Window
+   */
+  after_window?: string | null
+  /**
+   * Before Stage Goal
+   */
+  before_stage_goal?: string | null
+  /**
+   * After Stage Goal
+   */
+  after_stage_goal?: string | null
+  /**
+   * Before Assignee State
+   */
+  before_assignee_state?: "assigned" | "unassigned" | "redacted" | null
+  /**
+   * After Assignee State
+   */
+  after_assignee_state?: "assigned" | "unassigned" | "redacted" | null
+  /**
+   * Before Assignee Name
+   */
+  before_assignee_name?: string | null
+  /**
+   * After Assignee Name
+   */
+  after_assignee_name?: string | null
+  /**
+   * Before Mentor Name
+   */
+  before_mentor_name?: string | null
+  /**
+   * After Mentor Name
+   */
+  after_mentor_name?: string | null
+  /**
+   * Before Allocation Percent
+   */
+  before_allocation_percent?: number | null
+  /**
+   * After Allocation Percent
+   */
+  after_allocation_percent?: number | null
+}
+
+/**
+ * PlanStuckAlertOut
+ */
+export type PlanStuckAlertOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Id
+   */
+  stage_id?: string | null
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Delay Days
+   */
+  delay_days?: number
+  /**
+   * Next Stage Id
+   */
+  next_stage_id?: string | null
+  /**
+   * Next Stage Title
+   */
+  next_stage_title?: string | null
+  /**
+   * Projected Next Stage Start
+   */
+  projected_next_stage_start?: string | null
+  /**
+   * Message
+   */
+  message: string
+}
+
+/**
+ * PolicyImpactPublic
+ */
+export type PolicyImpactPublic = {
+  /**
+   * Active Employees Count
+   */
+  active_employees_count: number
+  /**
+   * Department Count
+   */
+  department_count: number
+  /**
+   * Department Depth
+   */
+  department_depth: number
+  /**
+   * Active Projects Count
+   */
+  active_projects_count: number
+}
 
 /**
  * PolicyInput
@@ -8091,595 +8447,296 @@ export type ProgressReviewStatus =
   | "disputed"
 
 /**
- * ProjectDetail
+ * ProjectLoadSummaryOut
  */
-export type ProjectDetail = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Title
-   */
-  title: string
-  /**
-   * Requesting Department Name
-   */
-  requesting_department_name: string
-  /**
-   * Created At
-   */
-  created_at: string
-  /**
-   * Description
-   */
-  description?: string | null
-  /**
-   * Roles
-   */
-  roles: Array<ProjectRole>
-  schedule: ProjectSchedule
-}
-
-/**
- * ProjectDraftAction
- */
-export type ProjectDraftAction = {
-  /**
-   * Action
-   */
-  action: "confirm_project_draft"
-  /**
-   * Card Id
-   */
-  card_id: string
-}
-
-/**
- * ProjectDraftCard
- */
-export type ProjectDraftCard = {
-  /**
-   * Type
-   */
-  type?: "project_draft_card"
-  /**
-   * Card Id
-   */
-  card_id?: string
-  project: ProjectInput
-  /**
-   * Fields
-   */
-  fields: Array<CardField>
-  /**
-   * Actions
-   */
-  actions?: Array<ProjectDraftAction>
+export type ProjectLoadSummaryOut = {
   /**
    * Project Id
    */
-  project_id?: string | null
-  /**
-   * Web Link
-   */
-  web_link?: string | null
-}
-
-/**
- * ProjectImpact
- */
-export type ProjectImpact = {
-  role: ProjectRoleSummary
-  /**
-   * Reasons
-   */
-  reasons: Array<ProjectImpactReason>
-  /**
-   * Downstream
-   */
-  downstream: Array<ProjectRoleSummary>
-}
-
-export type ProjectImpactReason =
-  | "partial"
-  | "not_now"
-  | "late_commitment"
-  | "dependency"
-
-/**
- * ProjectInput
- */
-export type ProjectInput = {
+  project_id: string
   /**
    * Title
    */
   title: string
   /**
-   * Description
+   * Plan Goal Id
    */
-  description?: string
+  plan_goal_id?: string | null
   /**
-   * Requesting Department Id
+   * Owner User Id
    */
-  requesting_department_id: string
+  owner_user_id?: string | null
   /**
-   * Roles
+   * Owner Name
    */
-  roles: Array<ProjectRoleInput>
+  owner_name?: string | null
+  /**
+   * Auto Execute Enabled
+   */
+  auto_execute_enabled?: boolean
+  /**
+   * Visible Member Count
+   */
+  visible_member_count?: number
+  /**
+   * Full Percent
+   */
+  full_percent?: number
+  /**
+   * Blocked Percent
+   */
+  blocked_percent?: number
+  /**
+   * Free Percent
+   */
+  free_percent?: number
+  /**
+   * Member Dots
+   */
+  member_dots?: Array<ProjectMemberLoadDotOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
 }
 
 /**
- * ProjectRole
+ * ProjectMemberLoadDotOut
  */
-export type ProjectRole = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Role Name
-   */
-  role_name: string
-  /**
-   * Target Department Name
-   */
-  target_department_name: string
-  status: DemandStatus
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Committed Start Date
-   */
-  committed_start_date: string | null
-  /**
-   * Committed End Date
-   */
-  committed_end_date: string | null
-  proposal_schedule?: ProposalSchedule | null
-  outcome?: DemandOutcome | null
-  demand?: DemandPublic | null
-}
-
-/**
- * ProjectRoleInput
- */
-export type ProjectRoleInput = {
-  /**
-   * Target Department Id
-   */
-  target_department_id: string
-  /**
-   * Capability Key
-   */
-  capability_key: string
-  /**
-   * Minimum Level
-   */
-  minimum_level?: string | null
-  /**
-   * Headcount
-   */
-  headcount?: number | null
-  /**
-   * Allocation Percent
-   */
-  allocation_percent?: number | null
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Description
-   */
-  description: string
-  /**
-   * Role Name
-   */
-  role_name: string
-  /**
-   * Extra Capabilities
-   */
-  extra_capabilities?: Array<ExtraCapability>
-  /**
-   * Depends On
-   */
-  depends_on?: Array<number>
-}
-
-/**
- * ProjectRoleSummary
- */
-export type ProjectRoleSummary = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Role Name
-   */
-  role_name: string
-  /**
-   * Target Department Name
-   */
-  target_department_name: string
-  status: DemandStatus
-  /**
-   * Window Start
-   */
-  window_start: string
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Committed Start Date
-   */
-  committed_start_date: string | null
-  /**
-   * Committed End Date
-   */
-  committed_end_date: string | null
-  proposal_schedule?: ProposalSchedule | null
-}
-
-/**
- * ProjectSchedule
- */
-export type ProjectSchedule = {
-  /**
-   * Stages
-   */
-  stages: Array<Array<ScheduledProjectRole>>
-  /**
-   * Impacts
-   */
-  impacts: Array<ProjectImpact>
-  /**
-   * Window End
-   */
-  window_end: string
-  /**
-   * Forecast End
-   */
-  forecast_end: string | null
-  /**
-   * Delay Days
-   */
-  delay_days: number | null
-  /**
-   * Forecast Unconfirmed
-   */
-  forecast_unconfirmed?: boolean
-}
-
-/**
- * ProjectSummary
- */
-export type ProjectSummary = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Title
-   */
-  title: string
-  /**
-   * Requesting Department Name
-   */
-  requesting_department_name: string
-  /**
-   * Created At
-   */
-  created_at: string
-}
-
-/**
- * ProposalApprovalPublic
- */
-export type ProposalApprovalPublic = {
-  /**
-   * Party
-   */
-  party: string
-  /**
-   * Decision
-   */
-  decision: string
-  /**
-   * Reason
-   */
-  reason: string | null
-  /**
-   * Reason Code
-   */
-  reason_code?: string | null
-  /**
-   * Created At
-   */
-  created_at: string
-}
-
-/**
- * ProposalDecision
- */
-export type ProposalDecision = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Kind
-   */
-  kind: string
-  status: ProposalStatus
-  /**
-   * Fail Reason
-   */
-  fail_reason: string | null
-  /**
-   * Created At
-   */
-  created_at: string
-  /**
-   * Approvals
-   */
-  approvals: Array<ProposalApprovalPublic>
-}
-
-/**
- * ProposalDetail
- */
-export type ProposalDetail = {
-  /**
-   * Id
-   */
-  id: string
-  status: ProposalStatus
-  /**
-   * Fail Reason
-   */
-  fail_reason: string | null
-  /**
-   * Kind
-   */
-  kind?: "initial" | "change"
-  previous?: CommitmentArrangement | null
-  /**
-   * Revision
-   */
-  revision: number
-  /**
-   * Hold Expires At
-   */
-  hold_expires_at: string
-  /**
-   * Committed At
-   */
-  committed_at: string | null
-  /**
-   * Headcount
-   */
-  headcount?: number | null
-  /**
-   * Participants
-   */
-  participants?: Array<ChangeProposalParticipant | ProposalParticipant>
-  /**
-   * Allocation Percents
-   */
-  allocation_percents?: Array<number>
-  /**
-   * Schedule Phases
-   */
-  schedule_phases?: Array<SchedulePhase>
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * End Date
-   */
-  end_date: string
-  /**
-   * Conditions
-   */
-  conditions: string
-  /**
-   * Approvals
-   */
-  approvals: Array<ProposalApprovalPublic>
-  /**
-   * Borrow Progress
-   */
-  borrow_progress?: string | null
-  /**
-   * Lines
-   */
-  lines: Array<ProposalLinePublic>
-}
-
-/**
- * ProposalLinePublic
- */
-export type ProposalLinePublic = {
+export type ProjectMemberLoadDotOut = {
   /**
    * Employee Id
    */
   employee_id: string
   /**
-   * Allocation Percent
+   * Display Name
    */
-  allocation_percent: number
+  display_name: string
   /**
-   * Start Date
+   * Status
    */
-  start_date: string
+  status: "full" | "blocked" | "free"
   /**
-   * End Date
+   * Load Percent
    */
-  end_date: string
+  load_percent: number
+}
+
+/**
+ * PublishInviteItemOut
+ */
+export type PublishInviteItemOut = {
   /**
-   * Outside Basis
+   * Work Id
    */
-  outside_basis?: boolean
+  work_id: string
   /**
-   * Id
+   * Work Title
    */
-  id: string
+  work_title: string
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Stage Index
+   */
+  stage_index?: number | null
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
   /**
    * Employee Name
    */
   employee_name: string
-}
-
-/**
- * ProposalParticipant
- */
-export type ProposalParticipant = {
   /**
-   * Number
+   * Role In Work
    */
-  number: number
+  role_in_work?: string
   /**
-   * Segments
+   * Mentee Name
    */
-  segments: Array<ProposalSegment>
-}
-
-/**
- * ProposalSchedule
- */
-export type ProposalSchedule = {
-  status: ProposalStatus
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * End Date
-   */
-  end_date: string
-  /**
-   * Schedule Phases
-   */
-  schedule_phases: Array<SchedulePhase>
-  /**
-   * Hold Expires At
-   */
-  hold_expires_at: string | null
-}
-
-/**
- * ProposalSegment
- */
-export type ProposalSegment = {
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * End Date
-   */
-  end_date: string
+  mentee_name?: string | null
   /**
    * Allocation Percent
    */
   allocation_percent: number
+  /**
+   * Days Per Week
+   */
+  days_per_week: number
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Requires Manager Approval
+   */
+  requires_manager_approval?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Availability Unknown
+   */
+  availability_unknown?: boolean
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+  /**
+   * Sprint Quota Confirmed
+   */
+  sprint_quota_confirmed?: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Overload Reason
+   */
+  overload_reason?: string | null
+  /**
+   * Person Redacted
+   */
+  person_redacted?: boolean
 }
 
 /**
- * ProposalStatus
+ * PublishPlanInput
  */
-export type ProposalStatus = "pending" | "committed" | "failed" | "withdrawn"
-
-/**
- * ProposalSummary
- */
-export type ProposalSummary = {
+export type PublishPlanInput = {
   /**
-   * Id
+   * Rejection Mode
    */
-  id: string
-  status: ProposalStatus
+  rejection_mode?: "vacate_one" | "all_or_nothing"
   /**
-   * Fail Reason
+   * Allow Elastic
    */
-  fail_reason: string | null
+  allow_elastic?: boolean
   /**
-   * Kind
+   * Elastic Reason
    */
-  kind?: "initial" | "change"
-  previous?: CommitmentArrangement | null
+  elastic_reason?: string | null
   /**
-   * Revision
+   * Expected Revision
    */
-  revision: number
-  /**
-   * Hold Expires At
-   */
-  hold_expires_at: string
-  /**
-   * Committed At
-   */
-  committed_at: string | null
-  /**
-   * Headcount
-   */
-  headcount?: number | null
-  /**
-   * Participants
-   */
-  participants?: Array<ChangeProposalParticipant | ProposalParticipant>
-  /**
-   * Allocation Percents
-   */
-  allocation_percents?: Array<number>
-  /**
-   * Schedule Phases
-   */
-  schedule_phases?: Array<SchedulePhase>
-  /**
-   * Start Date
-   */
-  start_date: string
-  /**
-   * End Date
-   */
-  end_date: string
-  /**
-   * Conditions
-   */
-  conditions: string
-  /**
-   * Approvals
-   */
-  approvals: Array<ProposalApprovalPublic>
-  /**
-   * Borrow Progress
-   */
-  borrow_progress?: string | null
+  expected_revision?: number | null
 }
 
 /**
- * ProposalWithdrawInput
+ * PublishPlanOut
  */
-export type ProposalWithdrawInput = {
+export type PublishPlanOut = {
+  goal: GoalDetail
   /**
-   * Revision
+   * Patches
    */
-  revision: number
+  patches?: Array<PatchOut>
+  /**
+   * Patch Group Id
+   */
+  patch_group_id?: string | null
+  /**
+   * Rejection Mode
+   */
+  rejection_mode: "vacate_one" | "all_or_nothing"
+  /**
+   * Unassigned Work Ids
+   */
+  unassigned_work_ids?: Array<string>
+}
+
+/**
+ * PublishPreviewInput
+ */
+export type PublishPreviewInput = {
+  /**
+   * Allow Elastic
+   */
+  allow_elastic?: boolean
+}
+
+/**
+ * PublishPreviewOut
+ */
+export type PublishPreviewOut = {
+  /**
+   * Goal Id
+   */
+  goal_id: string
+  /**
+   * Goal Title
+   */
+  goal_title: string
+  /**
+   * Rejection Mode
+   */
+  rejection_mode?: "vacate_one" | "all_or_nothing"
+  /**
+   * Can Publish
+   */
+  can_publish: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Needs Elastic Confirm
+   */
+  needs_elastic_confirm?: boolean
+  /**
+   * Has Sprint Quota
+   */
+  has_sprint_quota?: boolean
+  /**
+   * Blocking Reasons
+   */
+  blocking_reasons?: Array<string>
+  /**
+   * Invitations
+   */
+  invitations?: Array<PublishInviteItemOut>
+  /**
+   * Unassigned Works
+   */
+  unassigned_works?: Array<PublishUnassignedWorkOut>
+  /**
+   * Has Redacted Cross Department
+   */
+  has_redacted_cross_department?: boolean
+}
+
+/**
+ * PublishUnassignedWorkOut
+ */
+export type PublishUnassignedWorkOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Stage Index
+   */
+  stage_index?: number | null
 }
 
 /**
@@ -8813,6 +8870,82 @@ export type QuestionsList = {
 }
 
 /**
+ * RedactedDepartmentSummary
+ */
+export type RedactedDepartmentSummary = {
+  /**
+   * Department Id
+   */
+  department_id: string
+  /**
+   * Department Name
+   */
+  department_name: string
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
+  /**
+   * Employee Count
+   */
+  employee_count: number
+  /**
+   * Load Min Percent
+   */
+  load_min_percent?: number | null
+  /**
+   * Load Max Percent
+   */
+  load_max_percent?: number | null
+  /**
+   * Available Borrow Count
+   */
+  available_borrow_count?: number
+  /**
+   * Manager Approval Required
+   */
+  manager_approval_required?: boolean
+}
+
+/**
+ * RedactedDepartmentSummaryOut
+ */
+export type RedactedDepartmentSummaryOut = {
+  /**
+   * Department Id
+   */
+  department_id: string
+  /**
+   * Department Name
+   */
+  department_name: string
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
+  /**
+   * Employee Count
+   */
+  employee_count?: number
+  /**
+   * Load Min Percent
+   */
+  load_min_percent?: number | null
+  /**
+   * Load Max Percent
+   */
+  load_max_percent?: number | null
+  /**
+   * Available Borrow Count
+   */
+  available_borrow_count?: number
+  /**
+   * Manager Approval Required
+   */
+  manager_approval_required?: boolean
+}
+
+/**
  * RelationEdge
  */
 export type RelationEdge = {
@@ -8852,6 +8985,39 @@ export type RelationEdge = {
  * RelationKind
  */
 export type RelationKind = "work_dependency" | "person_collaboration"
+
+/**
+ * RelationUpsertInput
+ */
+export type RelationUpsertInput = {
+  /**
+   * Id
+   */
+  id: string
+  relation_kind: RelationKind
+  /**
+   * Source Work Id
+   */
+  source_work_id?: string | null
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  dependency_kind?: DependencyKind | null
+  /**
+   * Work Id
+   */
+  work_id?: string | null
+  /**
+   * Source Employee Id
+   */
+  source_employee_id?: string | null
+  /**
+   * Target Employee Id
+   */
+  target_employee_id?: string | null
+  collaboration_kind?: CollaborationKind | null
+}
 
 /**
  * RequestAction
@@ -8974,11 +9140,6 @@ export type RequestStatus =
   | "withdrawn"
 
 /**
- * RequesterPolicy
- */
-export type RequesterPolicy = "everyone" | "managers"
-
-/**
  * ResolveAppealInput
  */
 export type ResolveAppealInput = {
@@ -9054,35 +9215,6 @@ export type ResourceConflictOut = {
    * Overloaded
    */
   overloaded: boolean
-}
-
-/**
- * RespondInput
- */
-export type RespondInput = {
-  /**
-   * Action
-   */
-  action: "accept" | "follow_up" | "withdraw"
-  /**
-   * Reason Code
-   */
-  reason_code?:
-    | "capacity"
-    | "skill"
-    | "timing"
-    | "priority"
-    | "scope"
-    | "other"
-    | null
-  /**
-   * Text
-   */
-  text?: string | null
-  /**
-   * Revision
-   */
-  revision: number
 }
 
 /**
@@ -9245,48 +9377,30 @@ export type ReviewSummary = {
    * Unavailable Reason
    */
   unavailable_reason?: string | null
-}
-
-/**
- * ReviseInput
- */
-export type ReviseInput = {
   /**
-   * Change
+   * Revision
    */
-  change: "replace" | "dates" | "allocation" | "phased" | "lock" | "unlock"
+  revision: number
   /**
-   * From Employee Id
+   * Acting For Name
    */
-  from_employee_id?: string | null
+  acting_for_name?: string | null
   /**
-   * To Employee Id
+   * Has Employee Feedback
    */
-  to_employee_id?: string | null
+  has_employee_feedback?: boolean
   /**
-   * Employee Id
+   * Capability Preview
    */
-  employee_id?: string | null
+  capability_preview?: Array<string>
   /**
-   * Employee Ids
+   * Safe Batch Eligible
    */
-  employee_ids?: Array<string> | null
+  safe_batch_eligible?: boolean
   /**
-   * Start Date
+   * Batch Block Reasons
    */
-  start_date?: string | null
-  /**
-   * End Date
-   */
-  end_date?: string | null
-  /**
-   * Allocation Percent
-   */
-  allocation_percent?: number | null
-  /**
-   * Split Date
-   */
-  split_date?: string | null
+  batch_block_reasons?: Array<string>
 }
 
 /**
@@ -9525,6 +9639,52 @@ export type RulePlanFallback = {
 }
 
 /**
+ * SafeAlternativeOut
+ */
+export type SafeAlternativeOut = {
+  /**
+   * Kind
+   */
+  kind: "visible_employee" | "redacted_department_borrow"
+  /**
+   * Employee Id
+   */
+  employee_id?: string | null
+  /**
+   * Employee Name
+   */
+  employee_name?: string | null
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Available Percent
+   */
+  available_percent?: number | null
+  /**
+   * Available Borrow Count
+   */
+  available_borrow_count?: number | null
+  /**
+   * Delay Workdays
+   */
+  delay_workdays?: number
+  /**
+   * Manager Approval Required
+   */
+  manager_approval_required?: boolean
+  /**
+   * Summary
+   */
+  summary?: string
+}
+
+/**
  * SaveDictionary
  */
 export type SaveDictionary = {
@@ -9540,6 +9700,48 @@ export type SaveDictionary = {
    * Redraft
    */
   redraft?: boolean
+}
+
+/**
+ * ScheduleConflictAlertOut
+ */
+export type ScheduleConflictAlertOut = {
+  /**
+   * Person Id
+   */
+  person_id: string
+  /**
+   * Person Name
+   */
+  person_name: string
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Total Load Percent
+   */
+  total_load_percent: number
+  /**
+   * Project Count
+   */
+  project_count: number
+  /**
+   * Target Goal Id
+   */
+  target_goal_id?: string | null
+  /**
+   * Target Goal Title
+   */
+  target_goal_title?: string | null
+  /**
+   * Target Work Id
+   */
+  target_work_id?: string | null
+  /**
+   * Target Work Title
+   */
+  target_work_title?: string | null
 }
 
 /**
@@ -9581,20 +9783,16 @@ export type ScheduleOutput = {
    * Goals
    */
   goals?: Array<GoalSchedule>
-}
-
-/**
- * SchedulePhase
- */
-export type SchedulePhase = {
   /**
-   * Start Date
+   * Goal Stages
    */
-  start_date: string
+  goal_stages?: {
+    [key: string]: Array<ScheduleStageOut>
+  }
   /**
-   * End Date
+   * Conflict Alerts
    */
-  end_date: string
+  conflict_alerts?: Array<ScheduleConflictAlertOut>
 }
 
 /**
@@ -9624,34 +9822,29 @@ export type ScheduleSegment = {
 }
 
 /**
- * ScheduledProjectRole
+ * ScheduleStageOut
  */
-export type ScheduledProjectRole = {
-  role: ProjectRoleSummary
+export type ScheduleStageOut = {
   /**
-   * Planned Start
+   * Id
    */
-  planned_start: string
+  id: string | null
   /**
-   * Planned End
+   * Title
    */
-  planned_end: string
+  title: string
   /**
-   * Earliest Start
+   * Window Start
    */
-  earliest_start: string | null
+  window_start: string
   /**
-   * Forecast Start
+   * Window End
    */
-  forecast_start: string | null
+  window_end: string
   /**
-   * Forecast End
+   * Status
    */
-  forecast_end: string | null
-  /**
-   * Forecast Unconfirmed
-   */
-  forecast_unconfirmed?: boolean
+  status: "completed" | "in_progress" | "stuck" | "not_started"
 }
 
 /**
@@ -9809,6 +10002,40 @@ export type SetupFormCard = {
 }
 
 /**
+ * SetupMilestonePublic
+ */
+export type SetupMilestonePublic = {
+  /**
+   * Key
+   */
+  key: "model" | "capabilities" | "organization" | "governance"
+  /**
+   * Order
+   */
+  order: number
+  /**
+   * Tier
+   */
+  tier: "P0" | "P1" | "P2"
+  /**
+   * Status
+   */
+  status: SetupStatus | "pending"
+  /**
+   * Skippable
+   */
+  skippable: boolean
+  /**
+   * Step Keys
+   */
+  step_keys: Array<string>
+  /**
+   * Blockers
+   */
+  blockers: Array<string>
+}
+
+/**
  * SetupPublic
  */
 export type SetupPublic = {
@@ -9824,6 +10051,22 @@ export type SetupPublic = {
    * Next Step Key
    */
   next_step_key: string | null
+  /**
+   * Milestones
+   */
+  milestones: Array<SetupMilestonePublic>
+  /**
+   * Model Status
+   */
+  model_status: SetupStatus | "pending"
+  /**
+   * Can Enter Workspace
+   */
+  can_enter_workspace: boolean
+  /**
+   * All Milestones Completed
+   */
+  all_milestones_completed: boolean
 }
 
 /**
@@ -9910,35 +10153,55 @@ export type SetupTokenResult = {
 }
 
 /**
- * SnapshotDecision
+ * StageUpsertInput
  */
-export type SnapshotDecision = {
+export type StageUpsertInput = {
   /**
    * Id
    */
-  id: string
+  id?: string | null
   /**
-   * Created At
+   * Title
    */
-  created_at: string
+  title: string
   /**
-   * Options
+   * Window Start
    */
-  options?: Array<SnapshotOptionDecision>
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Stage Goal
+   */
+  stage_goal?: string
 }
 
 /**
- * SnapshotOptionDecision
+ * StuckActionPreviewInput
  */
-export type SnapshotOptionDecision = {
+export type StuckActionPreviewInput = {
   /**
-   * Kind Label
+   * Session Id
    */
-  kind_label: string
+  session_id: string
   /**
-   * Verdict Label
+   * Work Id
    */
-  verdict_label: string
+  work_id: string
+  /**
+   * Action
+   */
+  action: "delay_next_stage" | "add_person" | "shift_week"
+  /**
+   * Exclude Candidate Ids
+   */
+  exclude_candidate_ids?: Array<string>
 }
 
 /**
@@ -10084,16 +10347,6 @@ export type TableCard = {
    * Page
    */
   page: string
-}
-
-/**
- * TaskLinkInput
- */
-export type TaskLinkInput = {
-  /**
-   * Task Id
-   */
-  task_id: string
 }
 
 /**
@@ -10369,39 +10622,6 @@ export type ToolStep = {
 }
 
 /**
- * TrackingState
- */
-export type TrackingState =
-  | "no_tasks"
-  | "on_track"
-  | "tasks_done"
-  | "overdue"
-  | "handed_over"
-  | "status_unknown"
-
-/**
- * TrackingTask
- */
-export type TrackingTask = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Source
-   */
-  source: string
-  /**
-   * External Key
-   */
-  external_key: string
-  /**
-   * Title
-   */
-  title: string
-}
-
-/**
  * Transfer
  */
 export type Transfer = {
@@ -10486,11 +10706,14 @@ export type TurnResponse = {
         type: "feasibility_card"
       } & FeasibilityCard)
     | ({
-        type: "project_draft_card"
-      } & ProjectDraftCard)
-    | ({
         type: "plan_card"
       } & PlanCard)
+    | ({
+        type: "plan_change_card"
+      } & PlanChangeCard)
+    | ({
+        type: "plan_compare_card"
+      } & PlanCompareCard)
   >
   /**
    * Steps
@@ -10818,6 +11041,10 @@ export type WeekLoad = {
    */
   status: "unconfirmed" | "confirmed" | "stale"
   /**
+   * Load State
+   */
+  load_state?: "unconfirmed" | "regular" | "elastic" | "over_limit"
+  /**
    * Confirmed At
    */
   confirmed_at: string | null
@@ -10845,6 +11072,210 @@ export type WeekLoad = {
    * Forecast Events
    */
   forecast_events?: Array<string>
+}
+
+/**
+ * WorkCandidateOut
+ */
+export type WorkCandidateOut = {
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Display Name
+   */
+  display_name: string
+  /**
+   * Department Id
+   */
+  department_id?: string | null
+  /**
+   * Department Name
+   */
+  department_name?: string | null
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Requires Manager Approval
+   */
+  requires_manager_approval?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Capability Status
+   */
+  capability_status: "confirmed" | "tentative" | "unverified" | "none"
+  /**
+   * Capability Level
+   */
+  capability_level?: string | null
+  /**
+   * Evidence Count
+   */
+  evidence_count?: number
+  /**
+   * No Recent Record
+   */
+  no_recent_record?: boolean
+  /**
+   * Needs Mentoring
+   */
+  needs_mentoring?: boolean
+  default_mentor?: MentorRecommendationOut | null
+  /**
+   * Availability Unknown
+   */
+  availability_unknown?: boolean
+  /**
+   * Baseline Load Percent
+   */
+  baseline_load_percent?: number | null
+  /**
+   * Projected Load Percent
+   */
+  projected_load_percent?: number | null
+  /**
+   * Regular Cap Percent
+   */
+  regular_cap_percent?: number | null
+  /**
+   * Elastic Cap Percent
+   */
+  elastic_cap_percent?: number | null
+  /**
+   * Free Days Per Week
+   */
+  free_days_per_week?: number | null
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Overload Reason
+   */
+  overload_reason?: string | null
+  /**
+   * Reason Summary
+   */
+  reason_summary?: string
+  /**
+   * Recommended
+   */
+  recommended?: boolean
+}
+
+/**
+ * WorkCandidatesOut
+ */
+export type WorkCandidatesOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Work Title
+   */
+  work_title: string
+  /**
+   * Stage Title
+   */
+  stage_title?: string | null
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Allocation Percent
+   */
+  allocation_percent: number
+  /**
+   * Required Capability Names
+   */
+  required_capability_names?: Array<string>
+  /**
+   * Recommended
+   */
+  recommended?: Array<WorkCandidateOut>
+  /**
+   * Candidates
+   */
+  candidates?: Array<WorkCandidateOut>
+}
+
+/**
+ * WorkDraftAssessmentOut
+ */
+export type WorkDraftAssessmentOut = {
+  /**
+   * Work Id
+   */
+  work_id: string
+  /**
+   * Candidate Id
+   */
+  candidate_id?: string | null
+  /**
+   * Candidate Name
+   */
+  candidate_name?: string | null
+  /**
+   * Availability Unknown
+   */
+  availability_unknown?: boolean
+  /**
+   * Participant Availability Unknown
+   */
+  participant_availability_unknown?: boolean
+  /**
+   * Baseline Load Percent
+   */
+  baseline_load_percent?: number | null
+  /**
+   * Projected Load Percent
+   */
+  projected_load_percent?: number | null
+  /**
+   * Participant Peak Load Percent
+   */
+  participant_peak_load_percent?: number | null
+  /**
+   * Needs Sprint Quota
+   */
+  needs_sprint_quota?: boolean
+  /**
+   * Blocked Over 100
+   */
+  blocked_over_100?: boolean
+  /**
+   * Overload Reason
+   */
+  overload_reason?: string | null
+  /**
+   * Cross Department
+   */
+  cross_department?: boolean
+  /**
+   * Approver Manager Name
+   */
+  approver_manager_name?: string | null
+  /**
+   * Needs Mentoring
+   */
+  needs_mentoring?: boolean
+  default_mentor?: MentorRecommendationOut | null
 }
 
 /**
@@ -11101,6 +11532,67 @@ export type WorkSchedule = {
 export type WorkStatus = "open" | "in_progress" | "done" | "cancelled"
 
 /**
+ * WorkUpsertInput
+ */
+export type WorkUpsertInput = {
+  /**
+   * Id
+   */
+  id?: string | null
+  /**
+   * Title
+   */
+  title: string
+  /**
+   * Window Start
+   */
+  window_start: string
+  /**
+   * Window End
+   */
+  window_end: string
+  /**
+   * Sort Order
+   */
+  sort_order?: number
+  /**
+   * Parent Work Id
+   */
+  parent_work_id?: string | null
+  /**
+   * Deliverable
+   */
+  deliverable?: string
+  work_kind?: WorkKind
+  /**
+   * Headcount
+   */
+  headcount?: number | null
+  /**
+   * Allocation Percent
+   */
+  allocation_percent?: number | null
+  /**
+   * Required Capabilities
+   */
+  required_capabilities?: Array<{
+    [key: string]: JsonValue
+  }> | null
+  /**
+   * Draft Spec
+   */
+  draft_spec?: {
+    [key: string]: JsonValue
+  } | null
+  /**
+   * Draft Spec Patch
+   */
+  draft_spec_patch?: {
+    [key: string]: JsonValue
+  } | null
+}
+
+/**
  * WorkloadAssignmentSegment
  */
 export type WorkloadAssignmentSegment = {
@@ -11218,6 +11710,10 @@ export type WorkloadList = {
    * Count
    */
   count: number
+  /**
+   * Redacted Department Summaries
+   */
+  redacted_department_summaries?: Array<RedactedDepartmentSummary>
 }
 
 /**
@@ -11263,6 +11759,28 @@ export type WorkloadOutput = {
    * Visible Idle People
    */
   visible_idle_people?: Array<IdleCapabilityPerson>
+  /**
+   * Person Department Ids
+   */
+  person_department_ids?: {
+    [key: string]: string
+  }
+  /**
+   * Person Department Paths
+   */
+  person_department_paths?: {
+    [key: string]: Array<string>
+  }
+  /**
+   * Department Parents
+   */
+  department_parents?: {
+    [key: string]: string | null
+  }
+  /**
+   * Redacted Department Summaries
+   */
+  redacted_department_summaries?: Array<RedactedDepartmentSummaryOut>
 }
 
 /**
@@ -11285,6 +11803,14 @@ export type WorkloadPublic = {
    * Department Name
    */
   department_name: string | null
+  /**
+   * Parent Department Id
+   */
+  parent_department_id?: string | null
+  /**
+   * Department Path
+   */
+  department_path?: Array<string>
   /**
    * Jira Task Count
    */
@@ -11367,6 +11893,52 @@ export type WorkloadRequestList = {
 }
 
 /**
+ * WorkloadRequestPreview
+ *
+ * Per-week base load of one requester, scoped to the weeks the request covers.
+ */
+export type WorkloadRequestPreview = {
+  /**
+   * Request Id
+   */
+  request_id: string
+  /**
+   * Employee Id
+   */
+  employee_id: string
+  /**
+   * Start Week
+   */
+  start_week: string
+  /**
+   * End Week
+   */
+  end_week: string
+  /**
+   * Weeks
+   */
+  weeks: Array<WorkloadRequestPreviewWeek>
+}
+
+/**
+ * WorkloadRequestPreviewWeek
+ */
+export type WorkloadRequestPreviewWeek = {
+  /**
+   * Week Start
+   */
+  week_start: string
+  /**
+   * Other Percent
+   */
+  other_percent: number | null
+  /**
+   * Platform Percent
+   */
+  platform_percent: number
+}
+
+/**
  * WorkloadRequestPublic
  */
 export type WorkloadRequestPublic = {
@@ -11427,6 +11999,14 @@ export type WorkloadRequestPublic = {
    * Decided At
    */
   decided_at: string | null
+  /**
+   * Projected Max Total Percent
+   */
+  projected_max_total_percent?: number | null
+  /**
+   * Has Platform Baseline
+   */
+  has_platform_baseline?: boolean
 }
 
 /**
@@ -11718,50 +12298,6 @@ export type app__domains__review__schemas__ReviewItem = {
 }
 
 /**
- * CasePublic
- */
-export type CasePublicWritable = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Demand Id
-   */
-  demand_id: string
-  /**
-   * Snapshot Id
-   */
-  snapshot_id: string
-  /**
-   * Snapshot Created At
-   */
-  snapshot_created_at: string
-  /**
-   * Data
-   */
-  data: {
-    [key: string]: JsonValue
-  }
-  /**
-   * Stale
-   */
-  stale: boolean
-  /**
-   * Notes
-   */
-  notes: Array<string>
-  /**
-   * People
-   */
-  people: Array<CasePerson>
-  /**
-   * Options
-   */
-  options: Array<OptionPublicWritable>
-}
-
-/**
  * ImSettingUpdate
  */
 export type ImSettingUpdateWritable = {
@@ -11884,44 +12420,6 @@ export type ModelSettingUpdateWritable = {
     | null
 }
 
-/**
- * OptionPublic
- */
-export type OptionPublicWritable = {
-  /**
-   * Id
-   */
-  id: string
-  /**
-   * Snapshot Id
-   */
-  snapshot_id: string
-  kind: OptionKind
-  /**
-   * Params
-   */
-  params: {
-    [key: string]: JsonValue
-  }
-  verdict: PlanVerdict
-  /**
-   * Findings
-   */
-  findings: Array<{
-    [key: string]: JsonValue
-  }>
-  /**
-   * Summary
-   */
-  summary: {
-    [key: string]: JsonValue
-  }
-  /**
-   * Created At
-   */
-  created_at: string
-}
-
 export type capacityListUnavailabilityData = {
   body?: never
   path: {
@@ -12034,739 +12532,6 @@ export type capacityDeleteUnavailabilityResponses = {
 
 export type capacityDeleteUnavailabilityResponse =
   capacityDeleteUnavailabilityResponses[keyof capacityDeleteUnavailabilityResponses]
-
-export type capacityListDemandAssignmentsData = {
-  body?: never
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/assignments"
-}
-
-export type capacityListDemandAssignmentsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListDemandAssignmentsError =
-  capacityListDemandAssignmentsErrors[keyof capacityListDemandAssignmentsErrors]
-
-export type capacityListDemandAssignmentsResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandAssignmentList
-}
-
-export type capacityListDemandAssignmentsResponse =
-  capacityListDemandAssignmentsResponses[keyof capacityListDemandAssignmentsResponses]
-
-export type capacityCreateAssignmentData = {
-  body: AssignmentInput
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/assignments"
-}
-
-export type capacityCreateAssignmentErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityCreateAssignmentError =
-  capacityCreateAssignmentErrors[keyof capacityCreateAssignmentErrors]
-
-export type capacityCreateAssignmentResponses = {
-  /**
-   * Successful Response
-   */
-  200: AssignmentPublic
-}
-
-export type capacityCreateAssignmentResponse =
-  capacityCreateAssignmentResponses[keyof capacityCreateAssignmentResponses]
-
-export type capacityUpdateAssignmentData = {
-  body: AssignmentUpdateInput
-  path: {
-    /**
-     * Assignment Id
-     */
-    assignment_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}"
-}
-
-export type capacityUpdateAssignmentErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityUpdateAssignmentError =
-  capacityUpdateAssignmentErrors[keyof capacityUpdateAssignmentErrors]
-
-export type capacityUpdateAssignmentResponses = {
-  /**
-   * Response Capacity-Update Assignment
-   *
-   * Successful Response
-   */
-  200: AssignmentPublic | DepartedAssignmentCancelled
-}
-
-export type capacityUpdateAssignmentResponse =
-  capacityUpdateAssignmentResponses[keyof capacityUpdateAssignmentResponses]
-
-export type capacityListMyAssignmentsData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/me"
-}
-
-export type capacityListMyAssignmentsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListMyAssignmentsError =
-  capacityListMyAssignmentsErrors[keyof capacityListMyAssignmentsErrors]
-
-export type capacityListMyAssignmentsResponses = {
-  /**
-   * Successful Response
-   */
-  200: MyAssignmentList
-}
-
-export type capacityListMyAssignmentsResponse =
-  capacityListMyAssignmentsResponses[keyof capacityListMyAssignmentsResponses]
-
-export type capacityListCapacityDepartmentsData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/departments"
-}
-
-export type capacityListCapacityDepartmentsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListCapacityDepartmentsError =
-  capacityListCapacityDepartmentsErrors[keyof capacityListCapacityDepartmentsErrors]
-
-export type capacityListCapacityDepartmentsResponses = {
-  /**
-   * Successful Response
-   */
-  200: DepartmentsPublic
-}
-
-export type capacityListCapacityDepartmentsResponse =
-  capacityListCapacityDepartmentsResponses[keyof capacityListCapacityDepartmentsResponses]
-
-export type capacityCapacityReferenceData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query: {
-    /**
-     * Target Department Id
-     */
-    target_department_id: string
-    /**
-     * Capability Key
-     */
-    capability_key: string
-    /**
-     * Minimum Level
-     */
-    minimum_level?: string | null
-  }
-  url: "/api/v1/orgs/{org_id}/capacity/reference"
-}
-
-export type capacityCapacityReferenceErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityCapacityReferenceError =
-  capacityCapacityReferenceErrors[keyof capacityCapacityReferenceErrors]
-
-export type capacityCapacityReferenceResponses = {
-  /**
-   * Successful Response
-   */
-  200: CapacityReference
-}
-
-export type capacityCapacityReferenceResponse =
-  capacityCapacityReferenceResponses[keyof capacityCapacityReferenceResponses]
-
-export type capacityListProjectsData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/projects"
-}
-
-export type capacityListProjectsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListProjectsError =
-  capacityListProjectsErrors[keyof capacityListProjectsErrors]
-
-export type capacityListProjectsResponses = {
-  /**
-   * Response Capacity-List Projects
-   *
-   * Successful Response
-   */
-  200: Array<ProjectSummary>
-}
-
-export type capacityListProjectsResponse =
-  capacityListProjectsResponses[keyof capacityListProjectsResponses]
-
-export type capacitySubmitProjectData = {
-  body: ProjectInput
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/projects"
-}
-
-export type capacitySubmitProjectErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacitySubmitProjectError =
-  capacitySubmitProjectErrors[keyof capacitySubmitProjectErrors]
-
-export type capacitySubmitProjectResponses = {
-  /**
-   * Successful Response
-   */
-  200: ProjectSummary
-}
-
-export type capacitySubmitProjectResponse =
-  capacitySubmitProjectResponses[keyof capacitySubmitProjectResponses]
-
-export type capacityGetProjectData = {
-  body?: never
-  path: {
-    /**
-     * Project Id
-     */
-    project_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/projects/{project_id}"
-}
-
-export type capacityGetProjectErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityGetProjectError =
-  capacityGetProjectErrors[keyof capacityGetProjectErrors]
-
-export type capacityGetProjectResponses = {
-  /**
-   * Successful Response
-   */
-  200: ProjectDetail
-}
-
-export type capacityGetProjectResponse =
-  capacityGetProjectResponses[keyof capacityGetProjectResponses]
-
-export type capacityListDemandsData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: {
-    /**
-     * Side
-     */
-    side?: "outgoing" | "incoming"
-    /**
-     * Skip
-     */
-    skip?: number
-    /**
-     * Limit
-     */
-    limit?: number
-    /**
-     * Status
-     */
-    status?: DemandStatus | null
-    /**
-     * Actionable Only
-     */
-    actionable_only?: boolean
-  }
-  url: "/api/v1/orgs/{org_id}/capacity/demands"
-}
-
-export type capacityListDemandsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListDemandsError =
-  capacityListDemandsErrors[keyof capacityListDemandsErrors]
-
-export type capacityListDemandsResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandList
-}
-
-export type capacityListDemandsResponse =
-  capacityListDemandsResponses[keyof capacityListDemandsResponses]
-
-export type capacitySubmitDemandData = {
-  body: DemandInput
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands"
-}
-
-export type capacitySubmitDemandErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacitySubmitDemandError =
-  capacitySubmitDemandErrors[keyof capacitySubmitDemandErrors]
-
-export type capacitySubmitDemandResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandPublic
-}
-
-export type capacitySubmitDemandResponse =
-  capacitySubmitDemandResponses[keyof capacitySubmitDemandResponses]
-
-export type capacityGetDemandData = {
-  body?: never
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}"
-}
-
-export type capacityGetDemandErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityGetDemandError =
-  capacityGetDemandErrors[keyof capacityGetDemandErrors]
-
-export type capacityGetDemandResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandPublic
-}
-
-export type capacityGetDemandResponse =
-  capacityGetDemandResponses[keyof capacityGetDemandResponses]
-
-export type capacityGetDemandHistoryData = {
-  body?: never
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/history"
-}
-
-export type capacityGetDemandHistoryErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityGetDemandHistoryError =
-  capacityGetDemandHistoryErrors[keyof capacityGetDemandHistoryErrors]
-
-export type capacityGetDemandHistoryResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandHistory
-}
-
-export type capacityGetDemandHistoryResponse =
-  capacityGetDemandHistoryResponses[keyof capacityGetDemandHistoryResponses]
-
-export type capacityGetDemandBasisData = {
-  body?: never
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/basis"
-}
-
-export type capacityGetDemandBasisErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityGetDemandBasisError =
-  capacityGetDemandBasisErrors[keyof capacityGetDemandBasisErrors]
-
-export type capacityGetDemandBasisResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandBasis
-}
-
-export type capacityGetDemandBasisResponse =
-  capacityGetDemandBasisResponses[keyof capacityGetDemandBasisResponses]
-
-export type capacityReplyDemandData = {
-  body: PlanReplyInput
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/reply"
-}
-
-export type capacityReplyDemandErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityReplyDemandError =
-  capacityReplyDemandErrors[keyof capacityReplyDemandErrors]
-
-export type capacityReplyDemandResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandPublic
-}
-
-export type capacityReplyDemandResponse =
-  capacityReplyDemandResponses[keyof capacityReplyDemandResponses]
-
-export type capacityProposeChangeData = {
-  body: ChangeProposalInput
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/change"
-}
-
-export type capacityProposeChangeErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityProposeChangeError =
-  capacityProposeChangeErrors[keyof capacityProposeChangeErrors]
-
-export type capacityProposeChangeResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandPublic
-}
-
-export type capacityProposeChangeResponse =
-  capacityProposeChangeResponses[keyof capacityProposeChangeResponses]
-
-export type capacityRespondDemandData = {
-  body: RespondInput
-  path: {
-    /**
-     * Demand Id
-     */
-    demand_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/respond"
-}
-
-export type capacityRespondDemandErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityRespondDemandError =
-  capacityRespondDemandErrors[keyof capacityRespondDemandErrors]
-
-export type capacityRespondDemandResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandPublic
-}
-
-export type capacityRespondDemandResponse =
-  capacityRespondDemandResponses[keyof capacityRespondDemandResponses]
-
-export type capacityListBorrowRequestsData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: {
-    /**
-     * Mine
-     */
-    mine?: boolean
-  }
-  url: "/api/v1/orgs/{org_id}/capacity/borrow-requests"
-}
-
-export type capacityListBorrowRequestsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListBorrowRequestsError =
-  capacityListBorrowRequestsErrors[keyof capacityListBorrowRequestsErrors]
-
-export type capacityListBorrowRequestsResponses = {
-  /**
-   * Response Capacity-List Borrow Requests
-   *
-   * Successful Response
-   */
-  200: Array<BorrowRequest>
-}
-
-export type capacityListBorrowRequestsResponse =
-  capacityListBorrowRequestsResponses[keyof capacityListBorrowRequestsResponses]
-
-export type capacityDecideBorrowRequestData = {
-  body: BorrowDecisionInput
-  path: {
-    /**
-     * Line Id
-     */
-    line_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/borrow-requests/{line_id}/decision"
-}
-
-export type capacityDecideBorrowRequestErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityDecideBorrowRequestError =
-  capacityDecideBorrowRequestErrors[keyof capacityDecideBorrowRequestErrors]
-
-export type capacityDecideBorrowRequestResponses = {
-  /**
-   * Successful Response
-   */
-  204: void
-}
-
-export type capacityDecideBorrowRequestResponse =
-  capacityDecideBorrowRequestResponses[keyof capacityDecideBorrowRequestResponses]
-
-export type capacityWithdrawProposalData = {
-  body: ProposalWithdrawInput
-  path: {
-    /**
-     * Proposal Id
-     */
-    proposal_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/proposals/{proposal_id}/withdraw"
-}
-
-export type capacityWithdrawProposalErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityWithdrawProposalError =
-  capacityWithdrawProposalErrors[keyof capacityWithdrawProposalErrors]
-
-export type capacityWithdrawProposalResponses = {
-  /**
-   * Successful Response
-   */
-  200: DemandPublic
-}
-
-export type capacityWithdrawProposalResponse =
-  capacityWithdrawProposalResponses[keyof capacityWithdrawProposalResponses]
 
 export type capacityGetCapacitySettingsData = {
   body?: never
@@ -13548,81 +13313,8 @@ export type capacityDecideWorkloadRequestResponses = {
 export type capacityDecideWorkloadRequestResponse =
   capacityDecideWorkloadRequestResponses[keyof capacityDecideWorkloadRequestResponses]
 
-export type capacityRequestExtensionData = {
-  body: ExtensionInput
-  path: {
-    /**
-     * Assignment Id
-     */
-    assignment_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/extension-requests"
-}
-
-export type capacityRequestExtensionErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityRequestExtensionError =
-  capacityRequestExtensionErrors[keyof capacityRequestExtensionErrors]
-
-export type capacityRequestExtensionResponses = {
-  /**
-   * Successful Response
-   */
-  200: ExtensionPublic
-}
-
-export type capacityRequestExtensionResponse =
-  capacityRequestExtensionResponses[keyof capacityRequestExtensionResponses]
-
-export type capacityListExtensionRequestsData = {
+export type capacityPreviewWorkloadRequestData = {
   body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: {
-    /**
-     * Exclude Own
-     */
-    exclude_own?: boolean
-  }
-  url: "/api/v1/orgs/{org_id}/capacity/extension-requests"
-}
-
-export type capacityListExtensionRequestsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityListExtensionRequestsError =
-  capacityListExtensionRequestsErrors[keyof capacityListExtensionRequestsErrors]
-
-export type capacityListExtensionRequestsResponses = {
-  /**
-   * Successful Response
-   */
-  200: ExtensionList
-}
-
-export type capacityListExtensionRequestsResponse =
-  capacityListExtensionRequestsResponses[keyof capacityListExtensionRequestsResponses]
-
-export type capacityDecideExtensionRequestData = {
-  body: ExtensionDecisionInput
   path: {
     /**
      * Request Id
@@ -13634,64 +13326,30 @@ export type capacityDecideExtensionRequestData = {
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/extension-requests/{request_id}/decision"
+  url: "/api/v1/orgs/{org_id}/capacity/workload-requests/{request_id}/preview"
 }
 
-export type capacityDecideExtensionRequestErrors = {
+export type capacityPreviewWorkloadRequestErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type capacityDecideExtensionRequestError =
-  capacityDecideExtensionRequestErrors[keyof capacityDecideExtensionRequestErrors]
+export type capacityPreviewWorkloadRequestError =
+  capacityPreviewWorkloadRequestErrors[keyof capacityPreviewWorkloadRequestErrors]
 
-export type capacityDecideExtensionRequestResponses = {
+export type capacityPreviewWorkloadRequestResponses = {
   /**
    * Successful Response
    */
-  200: ExtensionPublic
+  200: WorkloadRequestPreview
 }
 
-export type capacityDecideExtensionRequestResponse =
-  capacityDecideExtensionRequestResponses[keyof capacityDecideExtensionRequestResponses]
+export type capacityPreviewWorkloadRequestResponse =
+  capacityPreviewWorkloadRequestResponses[keyof capacityPreviewWorkloadRequestResponses]
 
-export type capacityTrackingListActiveBorrowAssignmentsData = {
-  body?: never
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/active-borrows"
-}
-
-export type capacityTrackingListActiveBorrowAssignmentsErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityTrackingListActiveBorrowAssignmentsError =
-  capacityTrackingListActiveBorrowAssignmentsErrors[keyof capacityTrackingListActiveBorrowAssignmentsErrors]
-
-export type capacityTrackingListActiveBorrowAssignmentsResponses = {
-  /**
-   * Response Capacity-Tracking-List Active Borrow Assignments
-   *
-   * Successful Response
-   */
-  200: Array<ActiveBorrowAssignment>
-}
-
-export type capacityTrackingListActiveBorrowAssignmentsResponse =
-  capacityTrackingListActiveBorrowAssignmentsResponses[keyof capacityTrackingListActiveBorrowAssignmentsResponses]
-
-export type capacityTrackingListFeedbackAssignmentsData = {
+export type collabGetDispatchOverviewData = {
   body?: never
   path: {
     /**
@@ -13701,263 +13359,180 @@ export type capacityTrackingListFeedbackAssignmentsData = {
   }
   query?: {
     /**
-     * Demand Id
+     * Plan Goal Id
      */
-    demand_id?: string | null
+    plan_goal_id?: string | null
+    /**
+     * Project Id
+     */
+    project_id?: string | null
   }
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/feedback"
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-overview"
 }
 
-export type capacityTrackingListFeedbackAssignmentsErrors = {
+export type collabGetDispatchOverviewErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type capacityTrackingListFeedbackAssignmentsError =
-  capacityTrackingListFeedbackAssignmentsErrors[keyof capacityTrackingListFeedbackAssignmentsErrors]
+export type collabGetDispatchOverviewError =
+  collabGetDispatchOverviewErrors[keyof collabGetDispatchOverviewErrors]
 
-export type capacityTrackingListFeedbackAssignmentsResponses = {
+export type collabGetDispatchOverviewResponses = {
   /**
-   * Response Capacity-Tracking-List Feedback Assignments
-   *
    * Successful Response
    */
-  200: Array<FeedbackAssignment>
+  200: DispatchOverviewOut
 }
 
-export type capacityTrackingListFeedbackAssignmentsResponse =
-  capacityTrackingListFeedbackAssignmentsResponses[keyof capacityTrackingListFeedbackAssignmentsResponses]
+export type collabGetDispatchOverviewResponse =
+  collabGetDispatchOverviewResponses[keyof collabGetDispatchOverviewResponses]
 
-export type capacityTrackingCreateAssignmentFeedbackData = {
-  body: FeedbackInput
-  path: {
-    /**
-     * Assignment Id
-     */
-    assignment_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/feedback"
-}
-
-export type capacityTrackingCreateAssignmentFeedbackErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityTrackingCreateAssignmentFeedbackError =
-  capacityTrackingCreateAssignmentFeedbackErrors[keyof capacityTrackingCreateAssignmentFeedbackErrors]
-
-export type capacityTrackingCreateAssignmentFeedbackResponses = {
-  /**
-   * Response Capacity-Tracking-Create Assignment Feedback
-   *
-   * Successful Response
-   */
-  201: string
-}
-
-export type capacityTrackingCreateAssignmentFeedbackResponse =
-  capacityTrackingCreateAssignmentFeedbackResponses[keyof capacityTrackingCreateAssignmentFeedbackResponses]
-
-export type capacityTrackingGetAssignmentTrackingData = {
+export type collabAdoptDispatchSuggestionData = {
   body?: never
   path: {
     /**
-     * Assignment Id
+     * Suggestion Id
      */
-    assignment_id: string
+    suggestion_id: string
     /**
      * Org Id
      */
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tracking"
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/adopt"
 }
 
-export type capacityTrackingGetAssignmentTrackingErrors = {
+export type collabAdoptDispatchSuggestionErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type capacityTrackingGetAssignmentTrackingError =
-  capacityTrackingGetAssignmentTrackingErrors[keyof capacityTrackingGetAssignmentTrackingErrors]
+export type collabAdoptDispatchSuggestionError =
+  collabAdoptDispatchSuggestionErrors[keyof collabAdoptDispatchSuggestionErrors]
 
-export type capacityTrackingGetAssignmentTrackingResponses = {
+export type collabAdoptDispatchSuggestionResponses = {
   /**
    * Successful Response
    */
-  200: AssignmentTracking
+  200: DispatchSuggestionOut
 }
 
-export type capacityTrackingGetAssignmentTrackingResponse =
-  capacityTrackingGetAssignmentTrackingResponses[keyof capacityTrackingGetAssignmentTrackingResponses]
+export type collabAdoptDispatchSuggestionResponse =
+  collabAdoptDispatchSuggestionResponses[keyof collabAdoptDispatchSuggestionResponses]
 
-export type capacityTrackingSearchAssignmentTasksData = {
+export type collabIgnoreDispatchSuggestionData = {
   body?: never
   path: {
     /**
-     * Assignment Id
+     * Suggestion Id
      */
-    assignment_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query: {
-    /**
-     * Q
-     */
-    q: string
-  }
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tasks/search"
-}
-
-export type capacityTrackingSearchAssignmentTasksErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type capacityTrackingSearchAssignmentTasksError =
-  capacityTrackingSearchAssignmentTasksErrors[keyof capacityTrackingSearchAssignmentTasksErrors]
-
-export type capacityTrackingSearchAssignmentTasksResponses = {
-  /**
-   * Response Capacity-Tracking-Search Assignment Tasks
-   *
-   * Successful Response
-   */
-  200: Array<TrackingTask>
-}
-
-export type capacityTrackingSearchAssignmentTasksResponse =
-  capacityTrackingSearchAssignmentTasksResponses[keyof capacityTrackingSearchAssignmentTasksResponses]
-
-export type capacityTrackingLinkAssignmentTaskData = {
-  body: TaskLinkInput
-  path: {
-    /**
-     * Assignment Id
-     */
-    assignment_id: string
+    suggestion_id: string
     /**
      * Org Id
      */
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tasks"
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/ignore"
 }
 
-export type capacityTrackingLinkAssignmentTaskErrors = {
+export type collabIgnoreDispatchSuggestionErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type capacityTrackingLinkAssignmentTaskError =
-  capacityTrackingLinkAssignmentTaskErrors[keyof capacityTrackingLinkAssignmentTaskErrors]
+export type collabIgnoreDispatchSuggestionError =
+  collabIgnoreDispatchSuggestionErrors[keyof collabIgnoreDispatchSuggestionErrors]
 
-export type capacityTrackingLinkAssignmentTaskResponses = {
+export type collabIgnoreDispatchSuggestionResponses = {
   /**
    * Successful Response
    */
-  200: AssignmentTracking
+  200: DispatchSuggestionOut
 }
 
-export type capacityTrackingLinkAssignmentTaskResponse =
-  capacityTrackingLinkAssignmentTaskResponses[keyof capacityTrackingLinkAssignmentTaskResponses]
+export type collabIgnoreDispatchSuggestionResponse =
+  collabIgnoreDispatchSuggestionResponses[keyof collabIgnoreDispatchSuggestionResponses]
 
-export type capacityTrackingUnlinkAssignmentTaskData = {
+export type collabRestoreDispatchSuggestionData = {
   body?: never
   path: {
     /**
-     * Assignment Id
+     * Suggestion Id
      */
-    assignment_id: string
-    /**
-     * Task Id
-     */
-    task_id: string
+    suggestion_id: string
     /**
      * Org Id
      */
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/assignments/{assignment_id}/tasks/{task_id}"
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-suggestions/{suggestion_id}/restore"
 }
 
-export type capacityTrackingUnlinkAssignmentTaskErrors = {
+export type collabRestoreDispatchSuggestionErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type capacityTrackingUnlinkAssignmentTaskError =
-  capacityTrackingUnlinkAssignmentTaskErrors[keyof capacityTrackingUnlinkAssignmentTaskErrors]
+export type collabRestoreDispatchSuggestionError =
+  collabRestoreDispatchSuggestionErrors[keyof collabRestoreDispatchSuggestionErrors]
 
-export type capacityTrackingUnlinkAssignmentTaskResponses = {
+export type collabRestoreDispatchSuggestionResponses = {
   /**
    * Successful Response
    */
-  200: AssignmentTracking
+  200: DispatchSuggestionOut
 }
 
-export type capacityTrackingUnlinkAssignmentTaskResponse =
-  capacityTrackingUnlinkAssignmentTaskResponses[keyof capacityTrackingUnlinkAssignmentTaskResponses]
+export type collabRestoreDispatchSuggestionResponse =
+  collabRestoreDispatchSuggestionResponses[keyof collabRestoreDispatchSuggestionResponses]
 
-export type capacityTrackingGetDemandTrackingRiskData = {
-  body?: never
+export type collabToggleProjectAutoExecuteData = {
+  body: AutoExecuteToggleInput
   path: {
     /**
-     * Demand Id
+     * Project Id
      */
-    demand_id: string
+    project_id: string
     /**
      * Org Id
      */
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/capacity/demands/{demand_id}/tracking"
+  url: "/api/v1/orgs/{org_id}/collab/projects/{project_id}/auto-execute"
 }
 
-export type capacityTrackingGetDemandTrackingRiskErrors = {
+export type collabToggleProjectAutoExecuteErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type capacityTrackingGetDemandTrackingRiskError =
-  capacityTrackingGetDemandTrackingRiskErrors[keyof capacityTrackingGetDemandTrackingRiskErrors]
+export type collabToggleProjectAutoExecuteError =
+  collabToggleProjectAutoExecuteErrors[keyof collabToggleProjectAutoExecuteErrors]
 
-export type capacityTrackingGetDemandTrackingRiskResponses = {
+export type collabToggleProjectAutoExecuteResponses = {
   /**
    * Successful Response
    */
-  200: DemandTrackingRisk
+  200: AutoExecuteToggleOut
 }
 
-export type capacityTrackingGetDemandTrackingRiskResponse =
-  capacityTrackingGetDemandTrackingRiskResponses[keyof capacityTrackingGetDemandTrackingRiskResponses]
+export type collabToggleProjectAutoExecuteResponse =
+  collabToggleProjectAutoExecuteResponses[keyof collabToggleProjectAutoExecuteResponses]
 
 export type collabReadScheduleOutputData = {
   body?: never
@@ -14175,6 +13750,14 @@ export type collabListCollabGoalsData = {
      * Status
      */
     status?: GoalStatus | null
+    /**
+     * Include Bot Drafts
+     */
+    include_bot_drafts?: boolean
+    /**
+     * Plan Scope
+     */
+    plan_scope?: boolean
   }
   url: "/api/v1/orgs/{org_id}/collab/goals"
 }
@@ -14233,6 +13816,40 @@ export type collabCreateCollabGoalResponses = {
 export type collabCreateCollabGoalResponse =
   collabCreateCollabGoalResponses[keyof collabCreateCollabGoalResponses]
 
+export type collabListCollaboratorCandidatesData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/collaborator-candidates"
+}
+
+export type collabListCollaboratorCandidatesErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListCollaboratorCandidatesError =
+  collabListCollaboratorCandidatesErrors[keyof collabListCollaboratorCandidatesErrors]
+
+export type collabListCollaboratorCandidatesResponses = {
+  /**
+   * Response Collab-List Collaborator Candidates
+   *
+   * Successful Response
+   */
+  200: Array<CollaboratorCandidateOut>
+}
+
+export type collabListCollaboratorCandidatesResponse =
+  collabListCollaboratorCandidatesResponses[keyof collabListCollaboratorCandidatesResponses]
+
 export type collabGetCollabGoalDetailData = {
   body?: never
   path: {
@@ -14245,7 +13862,12 @@ export type collabGetCollabGoalDetailData = {
      */
     org_id: string
   }
-  query?: never
+  query?: {
+    /**
+     * Plan Scope
+     */
+    plan_scope?: boolean
+  }
   url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}"
 }
 
@@ -14269,6 +13891,215 @@ export type collabGetCollabGoalDetailResponses = {
 export type collabGetCollabGoalDetailResponse =
   collabGetCollabGoalDetailResponses[keyof collabGetCollabGoalDetailResponses]
 
+export type collabUpdateCollabGoalData = {
+  body: GoalPatchInput
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}"
+}
+
+export type collabUpdateCollabGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabUpdateCollabGoalError =
+  collabUpdateCollabGoalErrors[keyof collabUpdateCollabGoalErrors]
+
+export type collabUpdateCollabGoalResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalDetail
+}
+
+export type collabUpdateCollabGoalResponse =
+  collabUpdateCollabGoalResponses[keyof collabUpdateCollabGoalResponses]
+
+export type collabPreviewCollabGoalPublishData = {
+  /**
+   * Body
+   */
+  body?: PublishPreviewInput | null
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/publish-preview"
+}
+
+export type collabPreviewCollabGoalPublishErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewCollabGoalPublishError =
+  collabPreviewCollabGoalPublishErrors[keyof collabPreviewCollabGoalPublishErrors]
+
+export type collabPreviewCollabGoalPublishResponses = {
+  /**
+   * Successful Response
+   */
+  200: PublishPreviewOut
+}
+
+export type collabPreviewCollabGoalPublishResponse =
+  collabPreviewCollabGoalPublishResponses[keyof collabPreviewCollabGoalPublishResponses]
+
+export type collabListWorkCandidatesData = {
+  body?: never
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Work Id
+     */
+    work_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Allocation Percent
+     */
+    allocation_percent?: number | null
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/works/{work_id}/candidates"
+}
+
+export type collabListWorkCandidatesErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListWorkCandidatesError =
+  collabListWorkCandidatesErrors[keyof collabListWorkCandidatesErrors]
+
+export type collabListWorkCandidatesResponses = {
+  /**
+   * Successful Response
+   */
+  200: WorkCandidatesOut
+}
+
+export type collabListWorkCandidatesResponse =
+  collabListWorkCandidatesResponses[keyof collabListWorkCandidatesResponses]
+
+export type collabListAvailablePeopleData = {
+  body?: never
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Window Start
+     */
+    window_start?: string | null
+    /**
+     * Window End
+     */
+    window_end?: string | null
+  }
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/available-people"
+}
+
+export type collabListAvailablePeopleErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListAvailablePeopleError =
+  collabListAvailablePeopleErrors[keyof collabListAvailablePeopleErrors]
+
+export type collabListAvailablePeopleResponses = {
+  /**
+   * Successful Response
+   */
+  200: AvailablePeopleOut
+}
+
+export type collabListAvailablePeopleResponse =
+  collabListAvailablePeopleResponses[keyof collabListAvailablePeopleResponses]
+
+export type collabMaterializeCollabDraftCardData = {
+  body?: never
+  path: {
+    /**
+     * Card Id
+     */
+    card_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/draft-cards/{card_id}/materialize"
+}
+
+export type collabMaterializeCollabDraftCardErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabMaterializeCollabDraftCardError =
+  collabMaterializeCollabDraftCardErrors[keyof collabMaterializeCollabDraftCardErrors]
+
+export type collabMaterializeCollabDraftCardResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalSummary
+}
+
+export type collabMaterializeCollabDraftCardResponse =
+  collabMaterializeCollabDraftCardResponses[keyof collabMaterializeCollabDraftCardResponses]
+
 export type collabListCollabPatchesData = {
   body?: never
   path: {
@@ -14282,6 +14113,10 @@ export type collabListCollabPatchesData = {
      * Goal Id
      */
     goal_id?: string | null
+    /**
+     * Patch Group Id
+     */
+    patch_group_id?: string | null
     /**
      * Status
      */
@@ -14347,6 +14182,42 @@ export type collabProposeCollabPatchResponses = {
 
 export type collabProposeCollabPatchResponse =
   collabProposeCollabPatchResponses[keyof collabProposeCollabPatchResponses]
+
+export type collabGetCollabPatchGroupDetailData = {
+  body?: never
+  path: {
+    /**
+     * Patch Group Id
+     */
+    patch_group_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patch-groups/{patch_group_id}"
+}
+
+export type collabGetCollabPatchGroupDetailErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabGetCollabPatchGroupDetailError =
+  collabGetCollabPatchGroupDetailErrors[keyof collabGetCollabPatchGroupDetailErrors]
+
+export type collabGetCollabPatchGroupDetailResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchGroupOut
+}
+
+export type collabGetCollabPatchGroupDetailResponse =
+  collabGetCollabPatchGroupDetailResponses[keyof collabGetCollabPatchGroupDetailResponses]
 
 export type collabGetCollabPatchDetailData = {
   body?: never
@@ -14416,6 +14287,38 @@ export type collabPreviewCollabPatchResponses = {
 export type collabPreviewCollabPatchResponse =
   collabPreviewCollabPatchResponses[keyof collabPreviewCollabPatchResponses]
 
+export type collabPreviewCollabPatchGroupData = {
+  body: PatchGroupPreviewInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patch-groups/preview"
+}
+
+export type collabPreviewCollabPatchGroupErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPreviewCollabPatchGroupError =
+  collabPreviewCollabPatchGroupErrors[keyof collabPreviewCollabPatchGroupErrors]
+
+export type collabPreviewCollabPatchGroupResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchGroupPreviewOut
+}
+
+export type collabPreviewCollabPatchGroupResponse =
+  collabPreviewCollabPatchGroupResponses[keyof collabPreviewCollabPatchGroupResponses]
+
 export type collabGetCollabDraftCardData = {
   body?: never
   path: {
@@ -14480,13 +14383,92 @@ export type collabPreviewCollabDraftCardError =
 
 export type collabPreviewCollabDraftCardResponses = {
   /**
+   * Response Collab-Preview Collab Draft Card
+   *
    * Successful Response
    */
-  200: PatchPreviewOut
+  200: PatchPreviewOut | PatchGroupPreviewOut
 }
 
 export type collabPreviewCollabDraftCardResponse =
   collabPreviewCollabDraftCardResponses[keyof collabPreviewCollabDraftCardResponses]
+
+export type collabListDispatchAuditsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: {
+    /**
+     * Project Id
+     */
+    project_id?: string | null
+    /**
+     * Audit Id
+     */
+    audit_id?: string | null
+    /**
+     * Limit
+     */
+    limit?: number
+  }
+  url: "/api/v1/orgs/{org_id}/collab/dispatch-audits"
+}
+
+export type collabListDispatchAuditsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabListDispatchAuditsError =
+  collabListDispatchAuditsErrors[keyof collabListDispatchAuditsErrors]
+
+export type collabListDispatchAuditsResponses = {
+  /**
+   * Successful Response
+   */
+  200: DispatchAuditListOut
+}
+
+export type collabListDispatchAuditsResponse =
+  collabListDispatchAuditsResponses[keyof collabListDispatchAuditsResponses]
+
+export type collabProposeCollabPatchGroupData = {
+  body: PatchGroupInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patch-groups"
+}
+
+export type collabProposeCollabPatchGroupErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabProposeCollabPatchGroupError =
+  collabProposeCollabPatchGroupErrors[keyof collabProposeCollabPatchGroupErrors]
+
+export type collabProposeCollabPatchGroupResponses = {
+  /**
+   * Successful Response
+   */
+  201: PatchGroupOut
+}
+
+export type collabProposeCollabPatchGroupResponse =
+  collabProposeCollabPatchGroupResponses[keyof collabProposeCollabPatchGroupResponses]
 
 export type collabSubmitCollabDraftCardData = {
   body?: never
@@ -14516,16 +14498,60 @@ export type collabSubmitCollabDraftCardError =
 
 export type collabSubmitCollabDraftCardResponses = {
   /**
+   * Response Collab-Submit Collab Draft Card
+   *
    * Successful Response
    */
-  201: PatchOut
+  201: PatchOut | PatchGroupOut
 }
 
 export type collabSubmitCollabDraftCardResponse =
   collabSubmitCollabDraftCardResponses[keyof collabSubmitCollabDraftCardResponses]
 
+export type collabPublishCollabGoalData = {
+  body: PublishPlanInput
+  path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/publish"
+}
+
+export type collabPublishCollabGoalErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabPublishCollabGoalError =
+  collabPublishCollabGoalErrors[keyof collabPublishCollabGoalErrors]
+
+export type collabPublishCollabGoalResponses = {
+  /**
+   * Successful Response
+   */
+  200: PublishPlanOut
+}
+
+export type collabPublishCollabGoalResponse =
+  collabPublishCollabGoalResponses[keyof collabPublishCollabGoalResponses]
+
 export type collabDecideCollabPatchData = {
   body: PatchDecideInput
+  headers?: {
+    /**
+     * Idempotency-Key
+     */
+    "Idempotency-Key"?: string | null
+  }
   path: {
     /**
      * Patch Id
@@ -14559,6 +14585,42 @@ export type collabDecideCollabPatchResponses = {
 
 export type collabDecideCollabPatchResponse =
   collabDecideCollabPatchResponses[keyof collabDecideCollabPatchResponses]
+
+export type collabRequestCollabPatchAdjustData = {
+  body: PatchAdjustRequestInput
+  path: {
+    /**
+     * Patch Id
+     */
+    patch_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/patches/{patch_id}/adjust-request"
+}
+
+export type collabRequestCollabPatchAdjustErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabRequestCollabPatchAdjustError =
+  collabRequestCollabPatchAdjustErrors[keyof collabRequestCollabPatchAdjustErrors]
+
+export type collabRequestCollabPatchAdjustResponses = {
+  /**
+   * Successful Response
+   */
+  200: PatchOut
+}
+
+export type collabRequestCollabPatchAdjustResponse =
+  collabRequestCollabPatchAdjustResponses[keyof collabRequestCollabPatchAdjustResponses]
 
 export type collabWithdrawCollabPatchData = {
   body?: never
@@ -14595,6 +14657,42 @@ export type collabWithdrawCollabPatchResponses = {
 
 export type collabWithdrawCollabPatchResponse =
   collabWithdrawCollabPatchResponses[keyof collabWithdrawCollabPatchResponses]
+
+export type collabCompleteCollabWorkData = {
+  body?: never
+  path: {
+    /**
+     * Work Id
+     */
+    work_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/collab/works/{work_id}/complete"
+}
+
+export type collabCompleteCollabWorkErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type collabCompleteCollabWorkError =
+  collabCompleteCollabWorkErrors[keyof collabCompleteCollabWorkErrors]
+
+export type collabCompleteCollabWorkResponses = {
+  /**
+   * Successful Response
+   */
+  200: GoalWorkOut
+}
+
+export type collabCompleteCollabWorkResponse =
+  collabCompleteCollabWorkResponses[keyof collabCompleteCollabWorkResponses]
 
 export type collabCompleteCollabCommitmentData = {
   body?: never
@@ -14770,188 +14868,77 @@ export type collabPutCollabSettingsResponses = {
 export type collabPutCollabSettingsResponse =
   collabPutCollabSettingsResponses[keyof collabPutCollabSettingsResponses]
 
-export type planningAssessFeasibilityData = {
-  body: CrossDeptFeasibilityInput
+export type collabPreviewStuckActionData = {
+  body: StuckActionPreviewInput
   path: {
+    /**
+     * Goal Id
+     */
+    goal_id: string
     /**
      * Org Id
      */
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/planning/feasibility"
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/stuck-actions/preview"
 }
 
-export type planningAssessFeasibilityErrors = {
+export type collabPreviewStuckActionErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type planningAssessFeasibilityError =
-  planningAssessFeasibilityErrors[keyof planningAssessFeasibilityErrors]
+export type collabPreviewStuckActionError =
+  collabPreviewStuckActionErrors[keyof collabPreviewStuckActionErrors]
 
-export type planningAssessFeasibilityResponses = {
+export type collabPreviewStuckActionResponses = {
   /**
    * Successful Response
    */
-  200: CrossDeptFeasibilityResult
+  200: PlanChangeCard
 }
 
-export type planningAssessFeasibilityResponse =
-  planningAssessFeasibilityResponses[keyof planningAssessFeasibilityResponses]
+export type collabPreviewStuckActionResponse =
+  collabPreviewStuckActionResponses[keyof collabPreviewStuckActionResponses]
 
-export type planningCreateCaseData = {
-  /**
-   * Body
-   */
-  body?: CreateCaseInput | null
+export type collabApplyPlanAiChangesData = {
+  body: PlanAiApplyInput
   path: {
     /**
-     * Demand Id
+     * Goal Id
      */
-    demand_id: string
+    goal_id: string
     /**
      * Org Id
      */
     org_id: string
   }
   query?: never
-  url: "/api/v1/orgs/{org_id}/planning/demands/{demand_id}/cases"
+  url: "/api/v1/orgs/{org_id}/collab/goals/{goal_id}/ai-changes/apply"
 }
 
-export type planningCreateCaseErrors = {
+export type collabApplyPlanAiChangesErrors = {
   /**
    * Validation Error
    */
   422: HTTPValidationError
 }
 
-export type planningCreateCaseError =
-  planningCreateCaseErrors[keyof planningCreateCaseErrors]
+export type collabApplyPlanAiChangesError =
+  collabApplyPlanAiChangesErrors[keyof collabApplyPlanAiChangesErrors]
 
-export type planningCreateCaseResponses = {
+export type collabApplyPlanAiChangesResponses = {
   /**
    * Successful Response
    */
-  200: CasePublic
+  200: PlanAiApplyOut
 }
 
-export type planningCreateCaseResponse =
-  planningCreateCaseResponses[keyof planningCreateCaseResponses]
-
-export type planningGetCaseData = {
-  body?: never
-  path: {
-    /**
-     * Case Id
-     */
-    case_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/planning/cases/{case_id}"
-}
-
-export type planningGetCaseErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type planningGetCaseError =
-  planningGetCaseErrors[keyof planningGetCaseErrors]
-
-export type planningGetCaseResponses = {
-  /**
-   * Successful Response
-   */
-  200: CasePublic
-}
-
-export type planningGetCaseResponse =
-  planningGetCaseResponses[keyof planningGetCaseResponses]
-
-export type planningCreateOptionData = {
-  body: OptionInput
-  path: {
-    /**
-     * Org Id
-     */
-    org_id: string
-    /**
-     * Case Id
-     */
-    case_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/planning/cases/{case_id}/options"
-}
-
-export type planningCreateOptionErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type planningCreateOptionError =
-  planningCreateOptionErrors[keyof planningCreateOptionErrors]
-
-export type planningCreateOptionResponses = {
-  /**
-   * Successful Response
-   */
-  200: OptionPublic
-}
-
-export type planningCreateOptionResponse =
-  planningCreateOptionResponses[keyof planningCreateOptionResponses]
-
-export type planningReviseOptionData = {
-  body: ReviseInput
-  path: {
-    /**
-     * Option Id
-     */
-    option_id: string
-    /**
-     * Org Id
-     */
-    org_id: string
-    /**
-     * Case Id
-     */
-    case_id: string
-  }
-  query?: never
-  url: "/api/v1/orgs/{org_id}/planning/cases/{case_id}/options/{option_id}/revise"
-}
-
-export type planningReviseOptionErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type planningReviseOptionError =
-  planningReviseOptionErrors[keyof planningReviseOptionErrors]
-
-export type planningReviseOptionResponses = {
-  /**
-   * Successful Response
-   */
-  200: OptionPublic
-}
-
-export type planningReviseOptionResponse =
-  planningReviseOptionResponses[keyof planningReviseOptionResponses]
+export type collabApplyPlanAiChangesResponse =
+  collabApplyPlanAiChangesResponses[keyof collabApplyPlanAiChangesResponses]
 
 export type peopleSearchSearchPeopleData = {
   body?: never
@@ -15400,6 +15387,38 @@ export type adminGetOverviewResponses = {
 export type adminGetOverviewResponse =
   adminGetOverviewResponses[keyof adminGetOverviewResponses]
 
+export type adminGetPolicyImpactData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/admin/policy-impact"
+}
+
+export type adminGetPolicyImpactErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type adminGetPolicyImpactError =
+  adminGetPolicyImpactErrors[keyof adminGetPolicyImpactErrors]
+
+export type adminGetPolicyImpactResponses = {
+  /**
+   * Successful Response
+   */
+  200: PolicyImpactPublic
+}
+
+export type adminGetPolicyImpactResponse =
+  adminGetPolicyImpactResponses[keyof adminGetPolicyImpactResponses]
+
 export type reviewDelegationsReadDelegationsData = {
   body?: never
   path: {
@@ -15558,6 +15577,40 @@ export type appealsCreateAppealResponses = {
 
 export type appealsCreateAppealResponse =
   appealsCreateAppealResponses[keyof appealsCreateAppealResponses]
+
+export type appealsListMyAppealsData = {
+  body?: never
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/appeals/mine"
+}
+
+export type appealsListMyAppealsErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type appealsListMyAppealsError =
+  appealsListMyAppealsErrors[keyof appealsListMyAppealsErrors]
+
+export type appealsListMyAppealsResponses = {
+  /**
+   * Response Appeals-List My Appeals
+   *
+   * Successful Response
+   */
+  200: Array<AppealPublic>
+}
+
+export type appealsListMyAppealsResponse =
+  appealsListMyAppealsResponses[keyof appealsListMyAppealsResponses]
 
 export type appealsReadAppealData = {
   body?: never
@@ -15976,6 +16029,10 @@ export type botCreateSessionData = {
   path?: never
   query: {
     /**
+     * Goal Id
+     */
+    goal_id?: string | null
+    /**
      * Org Id
      */
     org_id: string
@@ -16087,7 +16144,6 @@ export type botActData = {
     | ReviewAction
     | ProfileEditAction
     | CapacityAction
-    | ProjectDraftAction
   path: {
     /**
      * Session Id
@@ -16120,78 +16176,6 @@ export type botActResponses = {
 }
 
 export type botActResponse = botActResponses[keyof botActResponses]
-
-export type botReadFeishuProjectDraftData = {
-  body?: never
-  path?: never
-  query: {
-    /**
-     * Draft
-     */
-    draft: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  url: "/api/v1/bot/sessions/project-drafts/feishu"
-}
-
-export type botReadFeishuProjectDraftErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type botReadFeishuProjectDraftError =
-  botReadFeishuProjectDraftErrors[keyof botReadFeishuProjectDraftErrors]
-
-export type botReadFeishuProjectDraftResponses = {
-  /**
-   * Successful Response
-   */
-  200: ProjectDraftCard
-}
-
-export type botReadFeishuProjectDraftResponse =
-  botReadFeishuProjectDraftResponses[keyof botReadFeishuProjectDraftResponses]
-
-export type botConfirmFeishuProjectDraftData = {
-  body?: never
-  path?: never
-  query: {
-    /**
-     * Draft
-     */
-    draft: string
-    /**
-     * Org Id
-     */
-    org_id: string
-  }
-  url: "/api/v1/bot/sessions/project-drafts/feishu"
-}
-
-export type botConfirmFeishuProjectDraftErrors = {
-  /**
-   * Validation Error
-   */
-  422: HTTPValidationError
-}
-
-export type botConfirmFeishuProjectDraftError =
-  botConfirmFeishuProjectDraftErrors[keyof botConfirmFeishuProjectDraftErrors]
-
-export type botConfirmFeishuProjectDraftResponses = {
-  /**
-   * Successful Response
-   */
-  200: TurnResponse
-}
-
-export type botConfirmFeishuProjectDraftResponse =
-  botConfirmFeishuProjectDraftResponses[keyof botConfirmFeishuProjectDraftResponses]
 
 export type botUploadAttachmentData = {
   body: Body_bot_upload_attachment
@@ -17602,6 +17586,10 @@ export type employeeRequestsReadInboxData = {
      * Kind
      */
     kind?: InboxKind | null
+    /**
+     * Notifications Only
+     */
+    notifications_only?: boolean
   }
   url: "/api/v1/orgs/{org_id}/me/inbox"
 }
@@ -19998,6 +19986,38 @@ export type reviewsDecideResponses = {
 export type reviewsDecideResponse =
   reviewsDecideResponses[keyof reviewsDecideResponses]
 
+export type reviewsBatchApproveData = {
+  body: BatchApproveInput
+  path: {
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/reviews/batch-approve"
+}
+
+export type reviewsBatchApproveErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type reviewsBatchApproveError =
+  reviewsBatchApproveErrors[keyof reviewsBatchApproveErrors]
+
+export type reviewsBatchApproveResponses = {
+  /**
+   * Successful Response
+   */
+  200: BatchApproveResult
+}
+
+export type reviewsBatchApproveResponse =
+  reviewsBatchApproveResponses[keyof reviewsBatchApproveResponses]
+
 export type profileImportDownloadImportFileData = {
   body?: never
   path: {
@@ -20650,6 +20670,42 @@ export type auditReadAuditEventsResponses = {
 
 export type auditReadAuditEventsResponse =
   auditReadAuditEventsResponses[keyof auditReadAuditEventsResponses]
+
+export type auditRollbackAuditEventData = {
+  body?: never
+  path: {
+    /**
+     * Event Id
+     */
+    event_id: string
+    /**
+     * Org Id
+     */
+    org_id: string
+  }
+  query?: never
+  url: "/api/v1/orgs/{org_id}/audit-events/{event_id}/rollback"
+}
+
+export type auditRollbackAuditEventErrors = {
+  /**
+   * Validation Error
+   */
+  422: HTTPValidationError
+}
+
+export type auditRollbackAuditEventError =
+  auditRollbackAuditEventErrors[keyof auditRollbackAuditEventErrors]
+
+export type auditRollbackAuditEventResponses = {
+  /**
+   * Successful Response
+   */
+  200: AuditRollbackPublic
+}
+
+export type auditRollbackAuditEventResponse =
+  auditRollbackAuditEventResponses[keyof auditRollbackAuditEventResponses]
 
 export type rolesReadRolesData = {
   body?: never

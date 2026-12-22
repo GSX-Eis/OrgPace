@@ -35,12 +35,10 @@ test("opt-in work attributes import and personnel tenure", async ({
     page.getByRole("textbox", { name: "发给管理助手的消息" }),
   ).toHaveValue("帮我按这份名单导入员工")
   await page.goto("/admin/people?tab=roster")
-  await expect(page).toHaveURL(
-    /\/assistant\?mode=admin(?:&session=[0-9a-f-]+)?$/,
-  )
+  await expect(page).toHaveURL(/\/assistant(?:\?session=[0-9a-f-]+)?$/)
   await page.goto("/admin/people?tab=accounts")
-  await page.getByRole("button", { name: "档案字段", exact: true }).click()
-  const switches = page.getByRole("region", { name: "员工档案字段" })
+  await page.getByRole("button", { name: "能力画像字段", exact: true }).click()
+  const switches = page.getByRole("region", { name: "员工能力画像字段" })
   for (const label of ["岗位序列", "工作地点", "入职日期"]) {
     const toggle = switches.getByRole("switch", { name: label, exact: true })
     await expect(toggle).not.toBeChecked()
@@ -124,8 +122,7 @@ test("deployer can add their existing administrator account to the roster", asyn
   )
   await dialog.getByRole("button", { name: "确认新增员工" }).click()
   await expect(dialog).toBeHidden()
-  await page.getByRole("link", { name: "组织", exact: true }).click()
-  await page.getByRole("link", { name: "我的画像", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await expect(page).toHaveURL(/\/employees\/[0-9a-f-]+$/)
   await expect(
     page.getByRole("heading", { name: "合成负责人", exact: true }),

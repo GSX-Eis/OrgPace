@@ -24,6 +24,7 @@ from app.domains.bot.store import (
     save_state,
 )
 from app.domains.chat_runtime import attachments
+from app.domains.model.models import ModelSetting
 from app.domains.setup import wizard
 from app.domains.setup.models import SetupStatus, SetupStepState
 from app.models import User
@@ -69,7 +70,7 @@ def test_setup_session(client: TestClient, db: Session, tenant: SetupTenant) -> 
         ).json()["todos"]
         if t["kind"] == "setup_step"
     )
-    assert todo["page"] == f"/admin/assistant?session={row.id}"
+    assert todo["page"] == "/onboarding"
     for role in ("manager", "employee", "foreign"):
         assert (
             client.get(
@@ -98,6 +99,35 @@ def test_setup_session(client: TestClient, db: Session, tenant: SetupTenant) -> 
     append_message(db, normal, "user", {"text": "最近的普通对话"})
     db.commit()
     assert sessions(client, tenant)["data"][0]["id"] == str(row.id)
+
+
+def test_setup_session_retained_after_model_completed(
+    client: TestClient, db: Session, tenant: SetupTenant
+) -> None:
+    db.add(
+        ModelSetting(
+            org_id=tenant.org_id, enabled=True, updated_by_user_id=tenant.admin_id
+        )
+    )
+    db.add(
+        SetupStepState(
+            org_id=tenant.org_id,
+            step_key="model",
+            status=SetupStatus.COMPLETED,
+            updated_by_user_id=tenant.admin_id,
+        )
+    )
+    db.commit()
+    setup = wizard.read_setup(db, tenant.org_id)
+    assert setup.can_enter_workspace and not setup.completed
+    data = sessions(client, tenant)["data"]
+    assert len(data) == 1 and data[0]["purpose"] == "setup"
+    normal = AdminAssistantSession(org_id=tenant.org_id, user_id=tenant.admin_id)
+    db.add(normal)
+    append_message(db, normal, "user", {"text": "模型配完后的普通对话"})
+    db.commit()
+    listed = sessions(client, tenant)["data"]
+    assert listed[0]["id"] == data[0]["id"] and listed[0]["purpose"] == "setup"
 
 
 def test_concurrent_setup(db: Session, tenant: SetupTenant) -> None:
@@ -229,13 +259,35 @@ def test_setup_retention(
         db.add(message)
     db.add(row)
     db.add(
+        ModelSetting(
+            org_id=tenant.org_id, enabled=True, updated_by_user_id=tenant.admin_id
+        )
+    )
+    db.add(
         SetupStepState(
             org_id=tenant.org_id,
             step_key="model",
-            status=SetupStatus.SKIPPED,
+            status=SetupStatus.COMPLETED,
             updated_by_user_id=tenant.admin_id,
         )
     )
+    db.commit()
+    setup_after_model = wizard.read_setup(db, tenant.org_id)
+    assert setup_after_model.can_enter_workspace and not setup_after_model.completed
+    cleanup_messages(db, utc_now())
+    db.refresh(row)
+    assert load_state(db, row) == state
+    assert db.get(AdminAssistantAttachment, attachment_id) is not None
+    assert sessions(client, tenant)["data"][0]["id"] == str(row.id)
+    for step_key in ("capabilities", "roster", "accounts", "approval_policy"):
+        db.add(
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key=step_key,
+                status=SetupStatus.SKIPPED,
+                updated_by_user_id=tenant.admin_id,
+            )
+        )
     db.commit()
     assert wizard.read_setup(db, tenant.org_id).completed
     assert load_state(db, row) is None
@@ -297,14 +349,21 @@ def test_setup_attachments_count_toward_user_limit(
         attachments.get_session_attachment(
             db, principal, "admin", normal.id, uploaded.id
         )
-    db.add(
-        SetupStepState(
-            org_id=tenant.org_id,
-            step_key="model",
-            status=SetupStatus.SKIPPED,
-            updated_by_user_id=tenant.admin_id,
+    for step_key in (
+        "model",
+        "capabilities",
+        "roster",
+        "accounts",
+        "approval_policy",
+    ):
+        db.add(
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key=step_key,
+                status=SetupStatus.SKIPPED,
+                updated_by_user_id=tenant.admin_id,
+            )
         )
-    )
     db.commit()
     assert wizard.read_setup(db, tenant.org_id).completed
     assert attachments.save_bytes(
@@ -315,15 +374,82 @@ def test_setup_attachments_count_toward_user_limit(
 def test_completed_no_setup(
     client: TestClient, db: Session, tenant: SetupTenant
 ) -> None:
-    db.add(
-        SetupStepState(
-            org_id=tenant.org_id,
-            step_key="model",
-            status=SetupStatus.SKIPPED,
-            updated_by_user_id=tenant.admin_id,
+    for step_key in (
+        "model",
+        "capabilities",
+        "roster",
+        "accounts",
+        "approval_policy",
+    ):
+        db.add(
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key=step_key,
+                status=SetupStatus.SKIPPED,
+                updated_by_user_id=tenant.admin_id,
+            )
         )
+    db.commit()
+    assert sessions(client, tenant)["data"] == []
+
+
+def test_setup_retention_stays_cleaned_after_day2_hire(
+    client: TestClient, db: Session, tenant: SetupTenant
+) -> None:
+    from app.domains.org.models import Employee
+
+    sessions(client, tenant)
+    row = db.exec(
+        select(AdminAssistantSession).where(
+            AdminAssistantSession.org_id == tenant.org_id
+        )
+    ).one()
+    old = utc_now() - timedelta(days=8)
+    row.last_activity_at = old
+    message = db.exec(
+        select(AdminAssistantMessage).where(
+            AdminAssistantMessage.org_id == tenant.org_id
+        )
+    ).one()
+    message.created_at = old
+    db.add_all(
+        [
+            row,
+            message,
+            BotSetting(org_id=tenant.org_id, retention_days=0),
+            ModelSetting(
+                org_id=tenant.org_id, enabled=True, updated_by_user_id=tenant.admin_id
+            ),
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key="model",
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            ),
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key="approval_policy",
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            ),
+            SetupStepState(
+                org_id=tenant.org_id,
+                step_key="onboarding_completed",
+                status=SetupStatus.COMPLETED,
+                updated_by_user_id=tenant.admin_id,
+            ),
+            Employee(
+                org_id=tenant.org_id,
+                employee_code="DAY2-001",
+                display_name="Day2未开账号员工",
+            ),
+        ]
     )
     db.commit()
+    assert wizard.read_setup(db, tenant.org_id).completed
+    cleanup_messages(db, utc_now())
+    db.expire_all()
+    assert messages_for(db, row) == []
     assert sessions(client, tenant)["data"] == []
 
 

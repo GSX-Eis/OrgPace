@@ -19,7 +19,9 @@ import { Route as LayoutCapacityRouteImport } from './routes/_layout/capacity'
 import { Route as LayoutCollabRouteImport } from './routes/_layout/collab'
 import { Route as LayoutFindPeopleRouteImport } from './routes/_layout/find-people'
 import { Route as LayoutInboxRouteImport } from './routes/_layout/inbox'
+import { Route as LayoutOnboardingRouteImport } from './routes/_layout/onboarding'
 import { Route as LayoutOrgChartRouteImport } from './routes/_layout/org-chart'
+import { Route as LayoutPlanRouteImport } from './routes/_layout/plan'
 import { Route as LayoutSettingsRouteImport } from './routes/_layout/settings'
 import { Route as LayoutSetupWizardRouteImport } from './routes/_layout/setup-wizard'
 import { Route as LayoutAdminIndexRouteImport } from './routes/_layout/admin.index'
@@ -46,9 +48,12 @@ import { Route as LayoutAdminWorkRecordsRouteImport } from './routes/_layout/adm
 import { Route as LayoutEmployeesIndexRouteImport } from './routes/_layout/employees.index'
 import { Route as LayoutEmployeesEmployeeIdRouteImport } from './routes/_layout/employees.$employeeId'
 import { Route as LayoutOauthConsentRouteImport } from './routes/_layout/oauth/consent'
+import { Route as LayoutPlanScheduleRouteImport } from './routes/_layout/plan.schedule'
 import { Route as LayoutReviewsIndexRouteImport } from './routes/_layout/reviews.index'
 import { Route as LayoutReviewsRequestIdRouteImport } from './routes/_layout/reviews.$requestId'
 import { Route as LayoutAdminPeopleEmployeeIdRouteImport } from './routes/_layout/admin.people.$employeeId'
+import { Route as LayoutCollabProjectProjectIdRouteImport } from './routes/_layout/collab.project.$projectId'
+import { Route as LayoutPlanGoalGoalIdRouteImport } from './routes/_layout/plan.goal.$goalId'
 
 const LayoutRoute = LayoutRouteImport.update({
   id: '/_layout',
@@ -99,9 +104,19 @@ const LayoutInboxRoute = LayoutInboxRouteImport.update({
   path: '/inbox',
   getParentRoute: () => LayoutRoute,
 } as any)
+const LayoutOnboardingRoute = LayoutOnboardingRouteImport.update({
+  id: '/onboarding',
+  path: '/onboarding',
+  getParentRoute: () => LayoutRoute,
+} as any)
 const LayoutOrgChartRoute = LayoutOrgChartRouteImport.update({
   id: '/org-chart',
   path: '/org-chart',
+  getParentRoute: () => LayoutRoute,
+} as any)
+const LayoutPlanRoute = LayoutPlanRouteImport.update({
+  id: '/plan',
+  path: '/plan',
   getParentRoute: () => LayoutRoute,
 } as any)
 const LayoutSettingsRoute = LayoutSettingsRouteImport.update({
@@ -236,6 +251,11 @@ const LayoutOauthConsentRoute = LayoutOauthConsentRouteImport.update({
   path: '/oauth/consent',
   getParentRoute: () => LayoutRoute,
 } as any)
+const LayoutPlanScheduleRoute = LayoutPlanScheduleRouteImport.update({
+  id: '/schedule',
+  path: '/schedule',
+  getParentRoute: () => LayoutPlanRoute,
+} as any)
 const LayoutReviewsIndexRoute = LayoutReviewsIndexRouteImport.update({
   id: '/reviews/',
   path: '/reviews/',
@@ -252,6 +272,17 @@ const LayoutAdminPeopleEmployeeIdRoute =
     path: '/$employeeId',
     getParentRoute: () => LayoutAdminPeopleRoute,
   } as any)
+const LayoutCollabProjectProjectIdRoute =
+  LayoutCollabProjectProjectIdRouteImport.update({
+    id: '/project/$projectId',
+    path: '/project/$projectId',
+    getParentRoute: () => LayoutCollabRoute,
+  } as any)
+const LayoutPlanGoalGoalIdRoute = LayoutPlanGoalGoalIdRouteImport.update({
+  id: '/goal/$goalId',
+  path: '/goal/$goalId',
+  getParentRoute: () => LayoutPlanRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof LayoutIndexRoute
@@ -260,10 +291,12 @@ export interface FileRoutesByFullPath {
   '/setup': typeof SetupRoute
   '/assistant': typeof LayoutAssistantRoute
   '/capacity': typeof LayoutCapacityRoute
-  '/collab': typeof LayoutCollabRoute
+  '/collab': typeof LayoutCollabRouteWithChildren
   '/find-people': typeof LayoutFindPeopleRoute
   '/inbox': typeof LayoutInboxRoute
+  '/onboarding': typeof LayoutOnboardingRoute
   '/org-chart': typeof LayoutOrgChartRoute
+  '/plan': typeof LayoutPlanRouteWithChildren
   '/settings': typeof LayoutSettingsRoute
   '/setup-wizard': typeof LayoutSetupWizardRoute
   '/admin/accounts': typeof LayoutAdminAccountsRoute
@@ -288,11 +321,14 @@ export interface FileRoutesByFullPath {
   '/admin/work-records': typeof LayoutAdminWorkRecordsRoute
   '/employees/$employeeId': typeof LayoutEmployeesEmployeeIdRoute
   '/oauth/consent': typeof LayoutOauthConsentRoute
+  '/plan/schedule': typeof LayoutPlanScheduleRoute
   '/reviews/$requestId': typeof LayoutReviewsRequestIdRoute
   '/admin/': typeof LayoutAdminIndexRoute
   '/employees/': typeof LayoutEmployeesIndexRoute
   '/reviews/': typeof LayoutReviewsIndexRoute
   '/admin/people/$employeeId': typeof LayoutAdminPeopleEmployeeIdRoute
+  '/collab/project/$projectId': typeof LayoutCollabProjectProjectIdRoute
+  '/plan/goal/$goalId': typeof LayoutPlanGoalGoalIdRoute
 }
 export interface FileRoutesByTo {
   '/change-password': typeof ChangePasswordRoute
@@ -300,10 +336,12 @@ export interface FileRoutesByTo {
   '/setup': typeof SetupRoute
   '/assistant': typeof LayoutAssistantRoute
   '/capacity': typeof LayoutCapacityRoute
-  '/collab': typeof LayoutCollabRoute
+  '/collab': typeof LayoutCollabRouteWithChildren
   '/find-people': typeof LayoutFindPeopleRoute
   '/inbox': typeof LayoutInboxRoute
+  '/onboarding': typeof LayoutOnboardingRoute
   '/org-chart': typeof LayoutOrgChartRoute
+  '/plan': typeof LayoutPlanRouteWithChildren
   '/settings': typeof LayoutSettingsRoute
   '/setup-wizard': typeof LayoutSetupWizardRoute
   '/': typeof LayoutIndexRoute
@@ -329,11 +367,14 @@ export interface FileRoutesByTo {
   '/admin/work-records': typeof LayoutAdminWorkRecordsRoute
   '/employees/$employeeId': typeof LayoutEmployeesEmployeeIdRoute
   '/oauth/consent': typeof LayoutOauthConsentRoute
+  '/plan/schedule': typeof LayoutPlanScheduleRoute
   '/reviews/$requestId': typeof LayoutReviewsRequestIdRoute
   '/admin': typeof LayoutAdminIndexRoute
   '/employees': typeof LayoutEmployeesIndexRoute
   '/reviews': typeof LayoutReviewsIndexRoute
   '/admin/people/$employeeId': typeof LayoutAdminPeopleEmployeeIdRoute
+  '/collab/project/$projectId': typeof LayoutCollabProjectProjectIdRoute
+  '/plan/goal/$goalId': typeof LayoutPlanGoalGoalIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -343,10 +384,12 @@ export interface FileRoutesById {
   '/setup': typeof SetupRoute
   '/_layout/assistant': typeof LayoutAssistantRoute
   '/_layout/capacity': typeof LayoutCapacityRoute
-  '/_layout/collab': typeof LayoutCollabRoute
+  '/_layout/collab': typeof LayoutCollabRouteWithChildren
   '/_layout/find-people': typeof LayoutFindPeopleRoute
   '/_layout/inbox': typeof LayoutInboxRoute
+  '/_layout/onboarding': typeof LayoutOnboardingRoute
   '/_layout/org-chart': typeof LayoutOrgChartRoute
+  '/_layout/plan': typeof LayoutPlanRouteWithChildren
   '/_layout/settings': typeof LayoutSettingsRoute
   '/_layout/setup-wizard': typeof LayoutSetupWizardRoute
   '/_layout/': typeof LayoutIndexRoute
@@ -372,11 +415,14 @@ export interface FileRoutesById {
   '/_layout/admin/work-records': typeof LayoutAdminWorkRecordsRoute
   '/_layout/employees/$employeeId': typeof LayoutEmployeesEmployeeIdRoute
   '/_layout/oauth/consent': typeof LayoutOauthConsentRoute
+  '/_layout/plan/schedule': typeof LayoutPlanScheduleRoute
   '/_layout/reviews/$requestId': typeof LayoutReviewsRequestIdRoute
   '/_layout/admin/': typeof LayoutAdminIndexRoute
   '/_layout/employees/': typeof LayoutEmployeesIndexRoute
   '/_layout/reviews/': typeof LayoutReviewsIndexRoute
   '/_layout/admin/people/$employeeId': typeof LayoutAdminPeopleEmployeeIdRoute
+  '/_layout/collab/project/$projectId': typeof LayoutCollabProjectProjectIdRoute
+  '/_layout/plan/goal/$goalId': typeof LayoutPlanGoalGoalIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -390,7 +436,9 @@ export interface FileRouteTypes {
     | '/collab'
     | '/find-people'
     | '/inbox'
+    | '/onboarding'
     | '/org-chart'
+    | '/plan'
     | '/settings'
     | '/setup-wizard'
     | '/admin/accounts'
@@ -415,11 +463,14 @@ export interface FileRouteTypes {
     | '/admin/work-records'
     | '/employees/$employeeId'
     | '/oauth/consent'
+    | '/plan/schedule'
     | '/reviews/$requestId'
     | '/admin/'
     | '/employees/'
     | '/reviews/'
     | '/admin/people/$employeeId'
+    | '/collab/project/$projectId'
+    | '/plan/goal/$goalId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/change-password'
@@ -430,7 +481,9 @@ export interface FileRouteTypes {
     | '/collab'
     | '/find-people'
     | '/inbox'
+    | '/onboarding'
     | '/org-chart'
+    | '/plan'
     | '/settings'
     | '/setup-wizard'
     | '/'
@@ -456,11 +509,14 @@ export interface FileRouteTypes {
     | '/admin/work-records'
     | '/employees/$employeeId'
     | '/oauth/consent'
+    | '/plan/schedule'
     | '/reviews/$requestId'
     | '/admin'
     | '/employees'
     | '/reviews'
     | '/admin/people/$employeeId'
+    | '/collab/project/$projectId'
+    | '/plan/goal/$goalId'
   id:
     | '__root__'
     | '/_layout'
@@ -472,7 +528,9 @@ export interface FileRouteTypes {
     | '/_layout/collab'
     | '/_layout/find-people'
     | '/_layout/inbox'
+    | '/_layout/onboarding'
     | '/_layout/org-chart'
+    | '/_layout/plan'
     | '/_layout/settings'
     | '/_layout/setup-wizard'
     | '/_layout/'
@@ -498,11 +556,14 @@ export interface FileRouteTypes {
     | '/_layout/admin/work-records'
     | '/_layout/employees/$employeeId'
     | '/_layout/oauth/consent'
+    | '/_layout/plan/schedule'
     | '/_layout/reviews/$requestId'
     | '/_layout/admin/'
     | '/_layout/employees/'
     | '/_layout/reviews/'
     | '/_layout/admin/people/$employeeId'
+    | '/_layout/collab/project/$projectId'
+    | '/_layout/plan/goal/$goalId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -584,11 +645,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutInboxRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/onboarding': {
+      id: '/_layout/onboarding'
+      path: '/onboarding'
+      fullPath: '/onboarding'
+      preLoaderRoute: typeof LayoutOnboardingRouteImport
+      parentRoute: typeof LayoutRoute
+    }
     '/_layout/org-chart': {
       id: '/_layout/org-chart'
       path: '/org-chart'
       fullPath: '/org-chart'
       preLoaderRoute: typeof LayoutOrgChartRouteImport
+      parentRoute: typeof LayoutRoute
+    }
+    '/_layout/plan': {
+      id: '/_layout/plan'
+      path: '/plan'
+      fullPath: '/plan'
+      preLoaderRoute: typeof LayoutPlanRouteImport
       parentRoute: typeof LayoutRoute
     }
     '/_layout/settings': {
@@ -773,6 +848,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutOauthConsentRouteImport
       parentRoute: typeof LayoutRoute
     }
+    '/_layout/plan/schedule': {
+      id: '/_layout/plan/schedule'
+      path: '/schedule'
+      fullPath: '/plan/schedule'
+      preLoaderRoute: typeof LayoutPlanScheduleRouteImport
+      parentRoute: typeof LayoutPlanRoute
+    }
     '/_layout/reviews/': {
       id: '/_layout/reviews/'
       path: '/reviews'
@@ -794,8 +876,48 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LayoutAdminPeopleEmployeeIdRouteImport
       parentRoute: typeof LayoutAdminPeopleRoute
     }
+    '/_layout/collab/project/$projectId': {
+      id: '/_layout/collab/project/$projectId'
+      path: '/project/$projectId'
+      fullPath: '/collab/project/$projectId'
+      preLoaderRoute: typeof LayoutCollabProjectProjectIdRouteImport
+      parentRoute: typeof LayoutCollabRoute
+    }
+    '/_layout/plan/goal/$goalId': {
+      id: '/_layout/plan/goal/$goalId'
+      path: '/goal/$goalId'
+      fullPath: '/plan/goal/$goalId'
+      preLoaderRoute: typeof LayoutPlanGoalGoalIdRouteImport
+      parentRoute: typeof LayoutPlanRoute
+    }
   }
 }
+
+interface LayoutCollabRouteChildren {
+  LayoutCollabProjectProjectIdRoute: typeof LayoutCollabProjectProjectIdRoute
+}
+
+const LayoutCollabRouteChildren: LayoutCollabRouteChildren = {
+  LayoutCollabProjectProjectIdRoute: LayoutCollabProjectProjectIdRoute,
+}
+
+const LayoutCollabRouteWithChildren = LayoutCollabRoute._addFileChildren(
+  LayoutCollabRouteChildren,
+)
+
+interface LayoutPlanRouteChildren {
+  LayoutPlanScheduleRoute: typeof LayoutPlanScheduleRoute
+  LayoutPlanGoalGoalIdRoute: typeof LayoutPlanGoalGoalIdRoute
+}
+
+const LayoutPlanRouteChildren: LayoutPlanRouteChildren = {
+  LayoutPlanScheduleRoute: LayoutPlanScheduleRoute,
+  LayoutPlanGoalGoalIdRoute: LayoutPlanGoalGoalIdRoute,
+}
+
+const LayoutPlanRouteWithChildren = LayoutPlanRoute._addFileChildren(
+  LayoutPlanRouteChildren,
+)
 
 interface LayoutAdminPeopleRouteChildren {
   LayoutAdminPeopleEmployeeIdRoute: typeof LayoutAdminPeopleEmployeeIdRoute
@@ -811,10 +933,12 @@ const LayoutAdminPeopleRouteWithChildren =
 interface LayoutRouteChildren {
   LayoutAssistantRoute: typeof LayoutAssistantRoute
   LayoutCapacityRoute: typeof LayoutCapacityRoute
-  LayoutCollabRoute: typeof LayoutCollabRoute
+  LayoutCollabRoute: typeof LayoutCollabRouteWithChildren
   LayoutFindPeopleRoute: typeof LayoutFindPeopleRoute
   LayoutInboxRoute: typeof LayoutInboxRoute
+  LayoutOnboardingRoute: typeof LayoutOnboardingRoute
   LayoutOrgChartRoute: typeof LayoutOrgChartRoute
+  LayoutPlanRoute: typeof LayoutPlanRouteWithChildren
   LayoutSettingsRoute: typeof LayoutSettingsRoute
   LayoutSetupWizardRoute: typeof LayoutSetupWizardRoute
   LayoutIndexRoute: typeof LayoutIndexRoute
@@ -849,10 +973,12 @@ interface LayoutRouteChildren {
 const LayoutRouteChildren: LayoutRouteChildren = {
   LayoutAssistantRoute: LayoutAssistantRoute,
   LayoutCapacityRoute: LayoutCapacityRoute,
-  LayoutCollabRoute: LayoutCollabRoute,
+  LayoutCollabRoute: LayoutCollabRouteWithChildren,
   LayoutFindPeopleRoute: LayoutFindPeopleRoute,
   LayoutInboxRoute: LayoutInboxRoute,
+  LayoutOnboardingRoute: LayoutOnboardingRoute,
   LayoutOrgChartRoute: LayoutOrgChartRoute,
+  LayoutPlanRoute: LayoutPlanRouteWithChildren,
   LayoutSettingsRoute: LayoutSettingsRoute,
   LayoutSetupWizardRoute: LayoutSetupWizardRoute,
   LayoutIndexRoute: LayoutIndexRoute,

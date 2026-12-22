@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test"
 import type { EmployeeAccount } from "../src/client"
+import { openProfileReview } from "./utils/approvals"
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -129,7 +130,7 @@ test("管理员审批最高负责人时看到分配原因", async ({ page, reque
     { accessToken: admin.access_token, orgId: admin.org_id },
   )
   await page.goto("/reviews")
-  await page.locator(`a[href="/reviews/${draft.id}"]`).click()
+  await openProfileReview(page, draft.id)
   await expect(page.getByRole("heading", { name: "画像审批" })).toBeVisible()
   await expect(
     page

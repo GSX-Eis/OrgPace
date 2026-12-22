@@ -35,7 +35,7 @@ test("organization navigation wins while the post-login assistant is still loadi
     )
     await expect(page).toHaveURL("/assistant")
     await requested
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
     await expect(page).toHaveURL(/\/employees\/[^/]+$/)
     await expect(
       page.getByRole("heading", { name: "张伟", exact: true }),
@@ -65,7 +65,7 @@ test("admin unsent text returns with its conversation after leaving the page", a
   const input = page.getByLabel("发给管理助手的消息")
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成管理说明")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "员工", exact: true }).click()
   await expect(page).toHaveURL("/employees")
   await page.goBack()
   await expect(input).toHaveValue("尚未发送的合成管理说明")
@@ -129,8 +129,17 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   await chooseSession()
   await expect(input).toBeEnabled()
   await input.fill("尚未发送的合成经历")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
-  await page.getByRole("link", { name: /^协同/ }).click()
+  const clickDrawer = async (name: string | RegExp) => {
+    await page
+      .getByRole("button", { name: "打开空间导航", exact: true })
+      .click()
+    await page
+      .getByRole("dialog", { name: "空间导航", exact: true })
+      .getByRole("link", { name, exact: typeof name === "string" })
+      .click()
+  }
+  await clickDrawer(/^收件箱/)
+  await clickDrawer("AI 助手")
   await expect(input).toHaveValue("尚未发送的合成经历")
   await page.getByRole("button", { name: "打开空间导航", exact: true }).click()
   await page
@@ -171,8 +180,8 @@ test("mobile unsent text survives page navigation, stays in its session and clea
   )
   await page.getByRole("button", { name: "发送", exact: true }).click()
   await expect(input).toHaveValue("")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
-  await page.getByRole("link", { name: /^协同/ }).click()
+  await clickDrawer(/^收件箱/)
+  await clickDrawer("AI 助手")
   await expect(input).toHaveValue("")
   await input.fill("刷新后不保留")
   await page.reload()
@@ -191,13 +200,9 @@ for (const manager of [false, true]) {
       process.env.DEMO_USER_PASSWORD!,
     )
     await expect(page).toHaveURL("/assistant")
-    const rail = page.getByTestId("app-rail")
-    await expect(rail.getByRole("link")).toHaveText(
-      ["协同", "组织", "设置"].map(
-        (name) => new RegExp(`^${name}(?:\\s*\\d+)?$`),
-      ),
-    )
     const spacePanel = page.getByRole("navigation", { name: "空间导航" })
+    await expect(page.getByTestId("enter-admin-space")).toHaveCount(0)
+    await expect(page.getByTestId("non-admin-space-hint")).toBeVisible()
     await expect(
       spacePanel.getByRole("link", { name: "AI 助手" }),
     ).toBeInViewport()
@@ -227,7 +232,7 @@ for (const manager of [false, true]) {
         `../../docs/screenshots/m4.3/assistant-${manager ? "manager" : "employee"}.png`,
       ),
     })
-    await rail.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
     await expect(page).toHaveURL(/\/employees\/[^/]+$/)
     await expect(
       page.getByRole("button", { name: "打开画像机器人" }),
@@ -314,7 +319,7 @@ test("manager without employee identity keeps the team landing and cannot start 
     process.env.DEMO_USER_PASSWORD!,
   )
   await expect(page).toHaveURL("/employees")
-  await page.getByRole("link", { name: /^协同/ }).click()
+  await page.getByRole("link", { name: "收件箱", exact: true }).click()
   await expect(
     page
       .getByRole("navigation", { name: "空间导航" })
@@ -359,7 +364,7 @@ for (const admin of [false, true]) {
       )
       await page.route("**/orgs/*/capacity-settings", (route) =>
         route.fulfill({
-          json: { enabled: true, requester_policy: "everyone" },
+          json: { enabled: true },
         }),
       )
       await page.route("**/capacity/workloads/me", (route) =>
@@ -482,15 +487,16 @@ for (const admin of [false, true]) {
           await expect.poll(rememberedSession).toBe(otherSession)
 
           if (admin) {
-            await page.getByRole("link", { name: "规划", exact: true }).click()
+            await page.getByRole("link", { name: "员工", exact: true }).click()
+            await expect(page).toHaveURL(/\/employees/)
             await page
-              .getByRole("link", { name: "需求与项目", exact: true })
+              .getByRole("link", { name: "AI 助手", exact: true })
               .click()
-            await page
-              .getByRole("link", { name: "去 AI 助手", exact: true })
-              .click()
+            await expect(page).toHaveURL(/\/assistant(?:\?|$)/)
             await expect(
-              page.getByRole("link", { name: "企业管理", exact: true }),
+              page
+                .getByRole("navigation", { name: "助手模式" })
+                .getByRole("link", { name: "企业管理", exact: true }),
             ).toHaveAttribute("aria-current", "page")
           } else {
             await assistant.click()
@@ -535,8 +541,10 @@ for (const admin of [false, true]) {
         window.reply.emit({ type: "final", response })
         window.reply.finish()
       }, response)
-      await historyRefresh
+      // /inbox no longer mounts the history list, so the stale sessions query
+      // is only refetched once the assistant page remounts it.
       if (completeInBackground) await assistant.click()
+      await historyRefresh
       await expect(log.getByText(question, { exact: true })).toHaveCount(1)
       await expect(log.getByText(answer, { exact: true })).toBeVisible()
       const steps = log.getByText("已完成 1 步操作", { exact: true }).last()

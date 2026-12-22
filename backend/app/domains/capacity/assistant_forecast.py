@@ -7,6 +7,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import BaseModel, Field, JsonValue, field_validator, model_validator
 from sqlmodel import Session, col, func, select
 
@@ -14,7 +15,6 @@ from app.authz.policies import can_manage_department
 from app.authz.principal import Principal
 from app.domains.bot import schemas as s
 from app.domains.capacity import forecast_policy
-from app.domains.capacity.assistant_demands import DraftTextInvalid
 from app.domains.capacity.common import CapacityNotFound
 from app.domains.capacity.models import (
     CapacityForecastEvent,
@@ -31,6 +31,11 @@ from app.domains.capacity.schemas import (
 )
 from app.domains.org.models import Department, Employee, EmploymentStatus
 from app.i18n import tr
+
+
+class DraftTextInvalid(HTTPException):
+    def __init__(self, detail: str) -> None:
+        super().__init__(422, detail)
 
 
 class PrepareForecastPolicyInput(CapacityInput):

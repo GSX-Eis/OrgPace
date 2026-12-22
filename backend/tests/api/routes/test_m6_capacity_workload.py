@@ -12,12 +12,9 @@ from sqlmodel import Session, col, select
 from app.core.security import create_access_token
 from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
-from app.domains.capacity.calendar import week_start
+from app.domains.capacity.calendar import loads, week_start
 from app.domains.capacity.models import (
-    CapacityAssignment,
-    CapacityDemand,
-    CapacityDemandEvent,
-    CapacityExtensionRequest,
+    ApprovalMode,
     CapacitySetting,
     CapacityWeek,
     CapacityWeekForecast,
@@ -25,6 +22,7 @@ from app.domains.capacity.models import (
 )
 from app.domains.capacity.tools import CAPACITY_TOOLS
 from app.domains.capacity.workload import WORKLOAD_REVIEW_NOTICE
+from app.domains.collab.models import CollabCommitment, CollabGoal, CollabWork
 from app.domains.im.models import ImBinding, ImNotification
 from app.domains.inbox.models import InboxItem, InboxKind
 from app.domains.org.models import (
@@ -43,10 +41,6 @@ def capacity(demo: tuple, db: Session) -> Generator[tuple]:
     yield demo
     db.rollback()
     for model in (
-        CapacityExtensionRequest,
-        CapacityAssignment,
-        CapacityDemandEvent,
-        CapacityDemand,
         CapacityWorkloadRequest,
         CapacityWeekForecast,
         CapacityWeek,
@@ -86,7 +80,7 @@ def enable(client: TestClient, demo: tuple) -> None:
     response = client.put(
         f"{url}/capacity-settings",
         headers=auth["admin"],
-        json={"enabled": True, "requester_policy": "everyone"},
+        json={"enabled": True},
     )
     assert response.status_code == 200, response.text
 
@@ -98,9 +92,16 @@ def test_default_disabled_and_settings_permissions(
     for role in ("admin", "manager", "employee"):
         assert client.get(f"{url}/capacity-settings", headers=auth[role]).json() == {
             "enabled": False,
-            "requester_policy": "everyone",
             "default_allocation_cap_percent": 70,
         }
+    assert (
+        client.put(
+            f"{url}/capacity-settings",
+            headers=auth["admin"],
+            json={"enabled": True, "requester_policy": "everyone"},
+        ).status_code
+        == 422
+    )
     for role in ("manager", "employee"):
         assert (
             client.put(
@@ -124,6 +125,7 @@ def test_default_disabled_and_settings_permissions(
         ),
         ("get", "/workload-requests", None),
         ("post", f"/workload-requests/{uuid4()}/decision", {"approve": True}),
+        ("get", f"/workload-requests/{uuid4()}/preview", None),
     ]
     for method, path, body in calls:
         response = client.request(
@@ -186,8 +188,6 @@ def test_scope_and_direct_adjustment(
         (79, "available"),
         (80, "full"),
         (100, "full"),
-        (101, "overloaded"),
-        (200, "overloaded"),
     ]:
         response = client.put(
             f"{url}/capacity/weeks",
@@ -197,6 +197,14 @@ def test_scope_and_direct_adjustment(
         assert response.status_code == 200, response.text
         assert response.json()["data"][0]["confirmed_percent"] == value
         assert response.json()["data"][0]["band"] == band
+    for value in [101, 200]:
+        over_resp = client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(employees["E02"].id, value),
+        )
+        assert over_resp.status_code == 422
+        assert over_resp.json()["detail"]["code"] == "over_capacity"
     for value in [-1, 201, True, 1.5]:
         assert (
             client.put(
@@ -330,40 +338,6 @@ def test_jira_reference_and_platform_percent(
                 attributes={"resolved": resolved, "people": people},
             )
         )
-    demand = CapacityDemand(
-        org_id=e.org_id,
-        requesting_department_id=e.department_id,
-        target_department_id=e.department_id,
-        requester_user_id=user_id(db, e),
-        capability_key="synthetic",
-        capability_name="合成能力",
-        headcount=2,
-        allocation_percent=50,
-        window_start=date.today(),
-        window_end=date.today(),
-        description="合成需求",
-    )
-    db.add(demand)
-    db.flush()
-    for status, percent in [("active", 40), ("active", 20), ("done", 60)]:
-        # Independent accepted demands may allocate the same employee concurrently.
-        other = CapacityDemand(**(demand.model_dump() | {"id": uuid4()}))
-        db.add(other)
-        db.flush()
-        db.add(
-            CapacityAssignment(
-                org_id=e.org_id,
-                demand_id=other.id,
-                employee_id=e.id,
-                allocation_percent=percent,
-                due_date=week_start(
-                    utc_now().astimezone(ZoneInfo("Asia/Shanghai")).date()
-                )
-                + timedelta(days=4),
-                assigned_by_user_id=user_id(db, employees["E01"]),
-                status=status,
-            )
-        )
     db.commit()
     # Historical linked Jira tasks alone do not mean the tenant has connected Jira.
     assert client.get(mine, headers=auth["employee"]).json()["jira_task_count"] is None
@@ -387,17 +361,28 @@ def test_jira_reference_and_platform_percent(
         row["platform_percent"],
         row["confirmed_percent"],
         row["band"],
-    ) == (2, 60, None, "unconfirmed")
-    client.put(
-        f"{url}/capacity/weeks",
-        headers=auth["manager"],
-        json=week_body(e.id, 50),
+    ) == (2, 0, None, "unconfirmed")
+    assert (
+        client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(e.id, 110),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(e.id, 100),
+        ).status_code
+        == 200
     )
     row = client.get(mine, headers=auth["employee"]).json()
     assert (row["jira_task_count"], row["confirmed_percent"], row["band"]) == (
         2,
-        110,
-        "overloaded",
+        100,
+        "full",
     )
     assert client.get(mine, headers=auth["manager"]).json()["jira_task_count"] is None
     listing = client.get(f"{url}/capacity/workloads", headers=auth["manager"]).json()[
@@ -564,7 +549,7 @@ def test_requests_decisions_notifications_and_no_profile_change(
     week = week_body(employees["E02"].id, 0)["start_week"]
     assert [i.message for i in reviewer_items] == [
         f"{WORKLOAD_REVIEW_NOTICE}（周次 {week} 至 {week}）。"
-        "请前往「待审批 → 负荷与延期」处理。"
+        "请前往「待审批 → 负荷调整」处理。"
     ] * 2
     assert {i.message for i in employee_items} == {
         f"负荷调整申请{result}（周次 {week} 至 {week}）。"
@@ -592,6 +577,278 @@ def test_requests_decisions_notifications_and_no_profile_change(
         ]
         == 80
     )
+
+
+@pytest.mark.parametrize(("prior", "later"), [(40, False), (None, False), (40, True)])
+def test_workload_approval_rollback_restores_weeks_nere2779(
+    capacity: tuple, db: Session, client: TestClient, prior: int | None, later: bool
+) -> None:
+    url, employees, auth = capacity
+    enable(client, capacity)
+    org_id, subject = employees["E02"].org_id, employees["E02"]
+    start = week_body(subject.id, 0)["start_week"]
+    if prior is not None:
+        db.add(
+            CapacityWeek(
+                org_id=org_id,
+                employee_id=subject.id,
+                week_start=date.fromisoformat(start),
+                other_percent=prior,
+                confirmed_by_user_id=user_id(db, employees["E01"]),
+            )
+        )
+        db.commit()
+
+    def approve(percent: int) -> str:
+        row = client.post(
+            f"{url}/capacity/workloads/me/requests",
+            headers=auth["employee"],
+            json={
+                "start_week": start,
+                "end_week": start,
+                "requested_percent": percent,
+                "reason": "合成原因",
+            },
+        ).json()
+        decision = f"{url}/capacity/workload-requests/{row['id']}/decision"
+        assert (
+            client.post(
+                decision, headers=auth["manager"], json={"approve": True}
+            ).status_code
+            == 200
+        )
+        return row["id"]
+
+    def week() -> int | None:
+        db.expire_all()
+        return db.exec(
+            select(CapacityWeek.other_percent).where(
+                CapacityWeek.org_id == org_id,
+                CapacityWeek.employee_id == subject.id,
+                CapacityWeek.week_start == date.fromisoformat(start),
+            )
+        ).one_or_none()
+
+    event = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.action == "capacity.workload_request_approved",
+            AuditEvent.target_id == approve(80),
+        )
+    ).one()
+    assert event.details["employee_id"] == str(subject.id)
+    if later:  # a newer confirmation of the same week must survive the rollback
+        approve(60)
+    path = f"{url}/audit-events/{event.id}/rollback"
+    assert client.post(path, headers=auth["admin"]).status_code == (
+        409 if later else 200
+    )
+    assert week() == (60 if later else prior)
+    if not later:
+        listed = client.get(
+            f"{url}/audit-events",
+            headers=auth["admin"],
+            params={"action": event.action},
+        ).json()["data"]
+        assert next(e for e in listed if e["id"] == str(event.id))["rolled_back"]
+    assert client.post(path, headers=auth["admin"]).status_code == 409
+
+
+def _request_workload(
+    client: TestClient, url: str, headers: dict, week: str, pct: int
+) -> str:
+    response = client.post(
+        f"{url}/capacity/workloads/me/requests",
+        headers=headers,
+        json={
+            "start_week": week,
+            "end_week": week,
+            "requested_percent": pct,
+            "reason": "合成原因",
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_workload_rollback_restores_confirmation_and_blocks_self_nere2819(
+    capacity: tuple, db: Session, client: TestClient, own: bool
+) -> None:
+    url, employees, auth = capacity
+    enable(client, capacity)
+    org_id, subject = employees["E02"].org_id, employees["E02"]
+    start = week_body(subject.id, 0)["start_week"]
+    stamp, original_by = utc_now() - timedelta(days=29), user_id(db, employees["E01"])
+    db.add(
+        CapacityWeek(
+            org_id=org_id,
+            employee_id=subject.id,
+            week_start=date.fromisoformat(start),
+            other_percent=40,
+            confirmed_by_user_id=original_by,
+            confirmed_at=stamp,
+        )
+    )
+    db.commit()
+    request_id = _request_workload(client, url, auth["employee"], start, 65)
+    decision = f"{url}/capacity/workload-requests/{request_id}/decision"
+    assert (
+        client.post(
+            decision, headers=auth["manager"], json={"approve": True}
+        ).status_code
+        == 200
+    )
+    event = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.action == "capacity.workload_request_approved",
+            AuditEvent.target_id == request_id,
+        )
+    ).one()
+    snap = event.details["before_weeks"][start]
+    assert (snap["confirmed_at"], snap["confirmed_by_user_id"]) == (
+        stamp.isoformat(),
+        str(original_by),
+    )
+    path = f"{url}/audit-events/{event.id}/rollback"
+    if own:  # an org admin who is also the requester may not undo their own approval
+        member = db.exec(
+            select(OrgMembership).where(
+                OrgMembership.org_id == org_id, OrgMembership.employee_id == subject.id
+            )
+        ).one()
+        db.add(RoleGrant(org_id=org_id, membership_id=member.id, role="org_admin"))
+        db.commit()
+        assert client.post(path, headers=auth["employee"]).status_code == 403
+    else:
+        assert client.post(path, headers=auth["admin"]).status_code == 200
+    db.expire_all()
+    row = db.exec(
+        select(CapacityWeek).where(
+            CapacityWeek.org_id == org_id,
+            CapacityWeek.employee_id == subject.id,
+            CapacityWeek.week_start == date.fromisoformat(start),
+        )
+    ).one()
+    if own:
+        assert row.other_percent == 65
+        return
+    # The original (expired) confirmation comes back, so the week is still "stale".
+    assert (row.other_percent, row.confirmed_at, row.confirmed_by_user_id) == (
+        40,
+        stamp,
+        original_by,
+    )
+    load = loads(db, org_id, [subject.id], date.fromisoformat(start), 1)[subject.id][0]
+    assert load.status == "stale"
+
+
+def test_workload_projection_blocks_total_over_100_nere2819(
+    capacity: tuple, db: Session, client: TestClient
+) -> None:
+    url, employees, auth = capacity
+    enable(client, capacity)
+    subject, oid = employees["E02"], employees["E02"].org_id
+    start = week_body(subject.id, 0)["start_week"]
+    booked = date.fromisoformat(start)
+    goal = CollabGoal(
+        org_id=oid,
+        title="Synthetic",
+        target_start=booked,
+        target_end=booked,
+        owner_user_id=user_id(db, employees["E01"]),
+    )
+    db.add(goal)
+    db.flush()
+    work = CollabWork(
+        org_id=oid,
+        goal_id=goal.id,
+        title="Synthetic",
+        window_start=booked,
+        window_end=booked,
+    )
+    db.add(work)
+    db.flush()
+    db.add(
+        CollabCommitment(
+            org_id=oid,
+            goal_id=goal.id,
+            work_id=work.id,
+            employee_id=subject.id,
+            start_date=booked,
+            end_date=booked,
+            allocation_percent=30,
+        )
+    )
+    db.commit()
+    for percent, total, status in [(85, 115, 422), (70, 100, 200)]:
+        request_id = _request_workload(client, url, auth["employee"], start, percent)
+        listed = next(
+            r
+            for r in client.get(
+                f"{url}/capacity/workload-requests", headers=auth["manager"]
+            ).json()["data"]
+            if r["id"] == request_id
+        )
+        assert (
+            listed["projected_max_total_percent"],
+            listed["has_platform_baseline"],
+        ) == (total, True)
+        decision = f"{url}/capacity/workload-requests/{request_id}/decision"
+        answer = client.post(decision, headers=auth["manager"], json={"approve": True})
+        assert answer.status_code == status, answer.text
+        if (
+            status == 422
+        ):  # nothing written, still pending, and it can still be returned
+            assert db.get(CapacityWorkloadRequest, UUID(request_id)).status == "pending"
+            assert not db.exec(
+                select(CapacityWeek).where(CapacityWeek.employee_id == subject.id)
+            ).all()
+            returned = client.post(
+                decision,
+                headers=auth["manager"],
+                json={"approve": False, "note": "超限"},
+            )
+            assert returned.status_code == 200, returned.text
+
+
+def test_projection_only_loads_requested_employee_weeks_nere2819(
+    capacity: tuple, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.domains.capacity import workload_requests as wr
+
+    _, employees, _ = capacity
+    a, b = employees["E02"], employees["E03"]
+    first, last = date(2027, 1, 4), date(2027, 7, 5)
+    rows = [
+        CapacityWorkloadRequest(
+            org_id=a.org_id,
+            employee_id=a.id,
+            requested_percent=85,
+            reason="合成",
+            start_week=first,
+            end_week=first + timedelta(weeks=1),
+        ),
+        CapacityWorkloadRequest(
+            org_id=b.org_id,
+            employee_id=b.id,
+            requested_percent=20,
+            reason="合成",
+            start_week=last,
+            end_week=last,
+        ),
+    ]
+    real, calls = wr.calendar.loads, []
+
+    def spy(*args: object, **kwargs: object) -> dict:
+        out = real(*args, **kwargs)
+        calls.append(sum(len(weeks) for weeks in out.values()))
+        return out
+
+    monkeypatch.setattr(wr.calendar, "loads", spy)
+    result = wr._projections(db, a.org_id, rows)
+    assert result == {rows[0].id: (85, True), rows[1].id: (20, True)}
+    # One batched call, and only the 3 requested person-weeks (not 2 x 27 weeks).
+    assert calls == [3]
 
 
 def test_delegation_expiry_and_inactive_employee(
@@ -669,22 +926,123 @@ def test_delegation_expiry_and_inactive_employee(
     )
 
 
+@pytest.mark.parametrize("span", [1, 10, None])  # None: legacy request without weeks
+def test_workload_request_preview_follows_decision_authority_nere2792(
+    capacity: tuple, db: Session, client: TestClient, span: int | None
+) -> None:
+    url, employees, auth = capacity
+    enable(client, capacity)
+    subject, delegate_employee = employees["E02"], employees["E05"]
+    first = date.fromisoformat(week_body(subject.id, 0)["start_week"])
+    count = span or 1
+    last = first + timedelta(weeks=count - 1)
+    created = client.post(
+        f"{url}/capacity/workloads/me/requests",
+        headers=auth["employee"],
+        json={
+            "start_week": first.isoformat(),
+            "end_week": last.isoformat(),
+            "requested_percent": 70,
+            "reason": "合成原因",
+        },
+    )
+    assert created.status_code == 200, created.text
+    request_id = created.json()["id"]
+    if span is None:
+        row = db.get(CapacityWorkloadRequest, UUID(request_id))
+        assert row is not None
+        row.start_week = row.end_week = None
+        db.add(row)
+        db.commit()
+    assert (
+        client.put(
+            f"{url}/capacity/weeks",
+            headers=auth["manager"],
+            json=week_body(subject.id, 30),
+        ).status_code
+        == 200
+    )
+    preview = f"{url}/capacity/workload-requests/{request_id}/preview"
+    delegate = headers(db, delegate_employee)
+    assert client.get(preview, headers=delegate).status_code == 404  # no authority yet
+    line = ReportingLine(
+        org_id=employees["E01"].org_id,
+        employee_id=employees["E01"].id,
+        manager_employee_id=delegate_employee.id,
+    )
+    db.add(line)
+    # A real platform commitment: 10% on the single week, 30% on week 9 of the 10-week request.
+    offset, percent = (8, 30) if count == 10 else (0, 10)
+    booked = first + timedelta(weeks=offset)
+    oid = subject.org_id
+    goal = CollabGoal(
+        org_id=oid,
+        title="Synthetic",
+        target_start=booked,
+        target_end=booked,
+        owner_user_id=user_id(db, employees["E01"]),
+    )
+    db.add(goal)
+    db.flush()
+    work = CollabWork(
+        org_id=oid,
+        goal_id=goal.id,
+        title="Synthetic",
+        window_start=booked,
+        window_end=booked,
+    )
+    db.add(work)
+    db.flush()
+    db.add(
+        CollabCommitment(
+            org_id=oid,
+            goal_id=goal.id,
+            work_id=work.id,
+            employee_id=subject.id,
+            start_date=booked,
+            end_date=booked,
+            allocation_percent=percent,
+        )
+    )
+    db.commit()
+    response = client.get(preview, headers=delegate)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {
+        "request_id": request_id,
+        "employee_id": str(subject.id),
+        "start_week": first.isoformat(),
+        "end_week": last.isoformat(),
+        "weeks": [
+            {
+                "week_start": (first + timedelta(weeks=i)).isoformat(),
+                "other_percent": 30 if i == 0 else None,
+                "platform_percent": percent if i == offset else 0,
+            }
+            for i in range(count)
+        ],
+    }
+    # The delegate may review this request but never opens the team matrix.
+    assert client.get(f"{url}/capacity/workloads", headers=delegate).status_code == 403
+    for actor, target in [
+        (auth["employee"], preview),  # the requester is never their own reviewer
+        (auth["foreign"], preview),
+        (delegate, f"{url}/capacity/workload-requests/{uuid4()}/preview"),
+    ]:
+        assert client.get(target, headers=actor).status_code == 404
+    line.valid_to = utc_now()
+    db.add(line)
+    db.commit()
+    assert (
+        client.get(preview, headers=delegate).status_code == 404
+    )  # delegation expired
+
+
 def test_tools_use_shared_services() -> None:
     assert [(t.name, t.writes) for t in CAPACITY_TOOLS] == [
         ("list_capacity_departments", False),
-        ("capacity_reference", False),
-        ("submit_demand", True),
-        ("list_demands", False),
-        ("get_demand", False),
-        ("list_projects", False),
-        ("get_project", False),
-        ("get_demand_basis", False),
-        ("reply_demand", True),
-        ("respond_demand", True),
         ("get_my_workload", False),
         ("request_workload_change", True),
-        ("list_my_assignments", False),
-        ("request_extension", True),
     ]
 
 
@@ -900,3 +1258,46 @@ def test_workload_request_names(
         assert result.status_code == 200
         assert result.json() == {"data": [], "count": 0}
     assert client.get(listing, headers=auth["foreign"]).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "mode,needs_manager",
+    [(ApprovalMode.MANAGER_ROUTED, True), (ApprovalMode.DIRECT_CONSENT, False)],
+)
+def test_department_scoped_redacted_summaries_zero_leak_nere2693(
+    capacity: tuple,
+    client: TestClient,
+    db: Session,
+    mode: ApprovalMode,
+    needs_manager: bool,
+) -> None:
+    import json
+
+    url, employees, auth = capacity
+    enable(client, capacity)
+    setting = db.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == employees["E01"].org_id)
+    ).one()
+    setting.approval_mode = mode  # NERE-2750: follows the enterprise approval mode
+    db.add(setting)
+    db.commit()
+    res = client.get(f"{url}/capacity/workloads", headers=auth["manager"])
+    assert res.status_code == 200, res.text
+    payload = res.json()
+    assert payload["data"] and all(
+        isinstance(row["department_path"], list) for row in payload["data"]
+    )
+    summaries = payload["redacted_department_summaries"]
+    assert summaries
+    assert all(s["manager_approval_required"] is needs_manager for s in summaries)
+    raw = json.dumps(payload, ensure_ascii=False)
+    redacted_raw = json.dumps(summaries, ensure_ascii=False)
+    vis_ids = {row["employee_id"] for row in payload["data"]}
+    vis_names = {row["employee_name"] for row in payload["data"]}
+    foreign_emps = [e for e in employees.values() if str(e.id) not in vis_ids]
+    assert foreign_emps
+    for emp in foreign_emps:
+        assert str(emp.id) not in raw
+        assert emp.display_name not in redacted_raw
+        if emp.display_name not in vis_names:
+            assert emp.display_name not in raw

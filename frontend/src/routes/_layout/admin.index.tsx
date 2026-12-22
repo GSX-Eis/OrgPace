@@ -2,6 +2,10 @@ import { createFileRoute, redirect } from "@tanstack/react-router"
 
 export const Route = createFileRoute("/_layout/admin/")({
   beforeLoad: () => {
-    throw redirect({ to: "/admin/assistant", replace: true })
+    throw redirect({
+      to: "/assistant",
+      state: { migratedFrom: "/admin", assistantRestart: Date.now() },
+      replace: true,
+    })
   },
 })

@@ -83,6 +83,7 @@ def test_admin_cannot_resolve_own_appeal_or_propose_resolution(
     denied = client.post(f"{base}/{appeal_id}/resolve", headers=headers, json=body)
     message = "不能处理自己提出的申诉，请由另一位企业管理员处理"
     assert denied.status_code == 403 and denied.json()["detail"] == message
+    assert denied.headers["X-Error-Code"] == "self_approval_forbidden"  # NERE-2819
     with pytest.raises(appeal.SelfAppealResolutionForbidden, match=message):
         change_set.propose(
             db,

@@ -1,7 +1,9 @@
+from pydantic import JsonValue
 from sqlmodel import Session, select
 
 from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.base import utc_now
 from app.domains.capacity.common import (
     CapacityConflict as CapacityConflict,
@@ -48,11 +50,17 @@ def save_settings(
         .with_for_update()
     ).one_or_none()
     was_enabled = row.enabled if row is not None else False
+    before = (
+        CapacitySettingsInput.model_validate(row)
+        if row is not None
+        else CapacitySettingsInput()
+    ).model_dump(mode="json")
+    after = body.model_dump(mode="json")
     if row is None:
         row = CapacitySetting(
             org_id=principal.org_id, updated_by_user_id=principal.user_id
         )
-    row.enabled, row.requester_policy = body.enabled, body.requester_policy
+    row.enabled = body.enabled
     row.default_allocation_cap_percent = body.default_allocation_cap_percent
     row.updated_at, row.updated_by_user_id = utc_now(), principal.user_id
     session.add(row)
@@ -65,8 +73,22 @@ def save_settings(
         row.id,
         via,
         client_name,
-        body.model_dump(mode="json"),
+        {**after, "before": before, "after": after},
     )
     if row.enabled and not was_enabled:
         refresh_org_forecasts(session, principal.org_id)
     return body
+
+
+def _restore_capacity_settings(
+    session: Session, principal: Principal, before: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    previous = read_settings(principal, session).model_dump(mode="json")
+    target = CapacitySettingsInput.model_validate(
+        {k: before[k] for k in CapacitySettingsInput.model_fields if k in before}
+    )
+    save_settings(principal, session, target)
+    return previous, target.model_dump(mode="json")
+
+
+register_policy_restorer("capacity.settings_updated", _restore_capacity_settings)

@@ -106,6 +106,11 @@ EXPECTED_INDEXES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ),
     ("ix_task_attributes_gin", "task", ("attributes",), "gin"),
 )
+SURVIVING_INDEXES: tuple[tuple[str, str, tuple[str, ...], str], ...] = tuple(
+    entry
+    for entry in EXPECTED_INDEXES
+    if entry[1] in {"profile_claim", "evidence", "capacity_unavailability", "task"}
+)
 
 
 def _alembic_config() -> Config:
@@ -115,7 +120,10 @@ def _alembic_config() -> Config:
     return config
 
 
-def _pg_index_specs(engine: Engine) -> dict[str, tuple[str, tuple[str, ...], str]]:
+def _pg_index_specs(
+    engine: Engine,
+    indexes: tuple[tuple[str, str, tuple[str, ...], str], ...] = EXPECTED_INDEXES,
+) -> dict[str, tuple[str, tuple[str, ...], str]]:
     """Return {index_name: (table_name, ordered_columns, access_method)} from pg_catalog."""
     query = text(
         """
@@ -136,7 +144,7 @@ def _pg_index_specs(engine: Engine) -> dict[str, tuple[str, tuple[str, ...], str
         GROUP BY ic.relname, tc.relname, am.amname
         """
     )
-    names = [name for name, _, _, _ in EXPECTED_INDEXES]
+    names = [name for name, _, _, _ in indexes]
     with engine.connect() as connection:
         rows = connection.execute(query, {"names": names}).all()
     return {
@@ -145,7 +153,7 @@ def _pg_index_specs(engine: Engine) -> dict[str, tuple[str, tuple[str, ...], str
     }
 
 
-def _assert_preserved_schema(engine: Engine) -> None:
+def _assert_preserved_schema(engine: Engine, *, check_retired: bool = True) -> None:
     inspector = inspect(engine)
     assert "review_delegation" in inspector.get_table_names()
     assert {
@@ -162,9 +170,10 @@ def _assert_preserved_schema(engine: Engine) -> None:
         col["name"] for col in inspector.get_columns("approval_policy")
     }
     assert "legacy_username" in {col["name"] for col in inspector.get_columns("user")}
-    assert "uq_capacity_approval_party" in {
-        uc["name"] for uc in inspector.get_unique_constraints("capacity_approval")
-    }
+    if check_retired:
+        assert "uq_capacity_approval_party" in {
+            uc["name"] for uc in inspector.get_unique_constraints("capacity_approval")
+        }
 
 
 def _assert_single_head_chain(
@@ -251,7 +260,7 @@ def test_core_indexes_migration_metadata_and_safety() -> None:
     }
     assert upgrade_ops == {"create_index"}
 
-    for index_name, table_name, columns, access_method in EXPECTED_INDEXES:
+    for index_name, table_name, columns, access_method in SURVIVING_INDEXES:
         table = SQLModel.metadata.tables[table_name]
         matched = [idx for idx in table.indexes if idx.name == index_name]
         assert len(matched) == 1, f"Missing model index {index_name} on {table_name}"
@@ -284,19 +293,30 @@ def test_core_indexes_migration_roundtrip_and_alembic_check(
     expected_map = {
         name: (table, cols, am) for name, table, cols, am in EXPECTED_INDEXES
     }
+    surviving_map = {
+        name: (table, cols, am) for name, table, cols, am in SURVIVING_INDEXES
+    }
+    assert _pg_index_specs(migration_engine, SURVIVING_INDEXES) == surviving_map
+    _assert_preserved_schema(migration_engine, check_retired=False)
+
+    migrate(migration_engine, "downgrade", REVISION)
     assert _pg_index_specs(migration_engine) == expected_map
-    _assert_preserved_schema(migration_engine)
+    _assert_preserved_schema(migration_engine, check_retired=True)
 
     migrate(migration_engine, "downgrade", PREVIOUS)
     assert _pg_index_specs(migration_engine) == {}
-    _assert_preserved_schema(migration_engine)
+    _assert_preserved_schema(migration_engine, check_retired=True)
     with Session(migration_engine) as session:
         saved = session.exec(select(Task).where(Task.id == task_id)).one()
         assert saved.attributes == {"team": "platform", "priority": "high"}
 
-    migrate(migration_engine, "upgrade", "head")
+    migrate(migration_engine, "upgrade", REVISION)
     assert _pg_index_specs(migration_engine) == expected_map
-    _assert_preserved_schema(migration_engine)
+    _assert_preserved_schema(migration_engine, check_retired=True)
+
+    migrate(migration_engine, "upgrade", "head")
+    assert _pg_index_specs(migration_engine, SURVIVING_INDEXES) == surviving_map
+    _assert_preserved_schema(migration_engine, check_retired=False)
     with Session(migration_engine) as session:
         found = session.exec(
             select(Task).where(

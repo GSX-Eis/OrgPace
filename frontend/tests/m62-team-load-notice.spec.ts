@@ -114,11 +114,105 @@ test("经理在团队负荷页看到当前参考和正式答复的口径说明",
     return date.toISOString().slice(0, 10)
   }
   await page.getByRole("button", { name: "上一期" }).click()
-  await expect(dates.first()).toHaveAttribute("datetime", shift(-4))
+  await expect(dates.first()).toHaveAttribute("datetime", shift(-1))
   await expect(chart.getByText("本周", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "回到本周" }).click()
   await expect(dates.first()).toHaveAttribute("datetime", current)
   await page.getByRole("button", { name: "下一期" }).click()
-  await expect(dates.first()).toHaveAttribute("datetime", shift(4))
-  await expect(chart.getByText("本周", { exact: true })).toHaveCount(0)
+  await expect(dates.first()).toHaveAttribute("datetime", shift(1))
+  await expect(page).toHaveURL(new RegExp(`week=${shift(1)}`))
+  await page.reload()
+  await expect(dates.first()).toHaveAttribute("datetime", shift(1))
+  // NERE-2883: jump to any date; keyboard opens straight to the date input, Escape returns focus
+  const picker = page.getByRole("button", { name: /选择起始周/ })
+  await picker.press("Enter")
+  const jumpInput = page.getByLabel("跳转到日期")
+  await expect(jumpInput).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(picker).toBeFocused()
+  // a Wednesday snaps to its Monday
+  await picker.click()
+  const wednesday = new Date(shift(5))
+  wednesday.setUTCDate(wednesday.getUTCDate() + 2)
+  await jumpInput.fill(wednesday.toISOString().slice(0, 10))
+  await page.getByRole("button", { name: "跳转", exact: true }).click()
+  await expect(dates.first()).toHaveAttribute("datetime", shift(5))
+  await page.getByRole("button", { name: "回到本周" }).click()
+  await expect(page).not.toHaveURL(/week=/)
+  await expect(chart.getByText("本周", { exact: true })).toBeVisible()
+
+  // NERE-2883: 第 6 列注入已确认 110% 红格；外部脱敏部门仅在全量视图出现
+  let injectOverload = true
+  await page.route(/\/capacity\/workloads(\?|$)/, async (route) => {
+    const response = await route.fetch()
+    const payload = await response.json()
+    payload.data = payload.data.map((row: { weeks: object[] }) => ({
+      ...row,
+      weeks: row.weeks.map((week, index) =>
+        injectOverload && index === 5
+          ? {
+              ...week,
+              status: "confirmed",
+              other_percent: 110,
+              platform_percent: 0,
+              capacity_percent: 100,
+              confirmed_at: new Date().toISOString(),
+              load_state: undefined,
+            }
+          : week,
+      ),
+    }))
+    payload.redacted_department_summaries = [
+      {
+        department_id: crypto.randomUUID(),
+        department_name: "市场部",
+        department_path: ["市场中心", "市场部"],
+        employee_count: 12,
+        load_min_percent: 40,
+        load_max_percent: 65,
+        available_borrow_count: 3,
+        manager_approval_required: true,
+      },
+    ]
+    await route.fulfill({ response, json: payload })
+  })
+  await page.goto("/capacity?tab=team")
+  const lockedRows = page.getByTestId("redacted-dept-row")
+  await expect(lockedRows).toHaveCount(1)
+  const columnButton = chart.getByRole("button", {
+    name: /超负荷 1 人，点击只看这些人/,
+  })
+  await expect(columnButton).toHaveCount(1)
+  await expect(
+    page.getByRole("button", { name: "只看超负荷（1）" }),
+  ).toBeVisible()
+  await columnButton.click()
+  await expect(page).toHaveURL(/overloadWeek=/)
+  await expect(
+    page.getByRole("button", { name: /^只看超负荷 · .+ 周 1 人 ✕$/ }),
+  ).toBeVisible()
+  await expect(chart.getByTestId("dept-group-header")).toContainText(
+    "周 超负荷 1 人",
+  )
+  await expect(lockedRows).toHaveCount(0)
+  await expect(page.getByText("外部部门已隐藏（筛选中）")).toBeVisible()
+  await expect(page.getByText("范围内暂无员工")).toHaveCount(0)
+  await page.reload()
+  await expect(columnButton).toHaveAttribute("aria-pressed", "true")
+  await columnButton.click()
+  await expect(page).not.toHaveURL(/overloadWeek=/)
+  await expect(lockedRows).toHaveCount(1)
+
+  // 无人超负荷：明确空态，不是泛化的“范围内暂无员工”，可一键清除
+  injectOverload = false
+  await page.reload()
+  await page.getByRole("button", { name: "只看超负荷（0）" }).click()
+  await expect(page.getByTestId("overload-empty-state")).toContainText(
+    "没有人超负荷",
+  )
+  await expect(page.getByText("范围内暂无员工")).toHaveCount(0)
+  await expect(lockedRows).toHaveCount(0)
+  await page.getByRole("button", { name: "清除筛选" }).click()
+  await expect(page.getByTestId("overload-empty-state")).toHaveCount(0)
+  await expect(lockedRows).toHaveCount(1)
 })

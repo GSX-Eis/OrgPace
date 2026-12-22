@@ -181,7 +181,7 @@ function Settings({ orgId }: { orgId: string }) {
           </p>
           <div className="flex flex-wrap items-center gap-2 border-t border-surface-border pt-3">
             <Button asChild variant="outline" size="sm">
-              <Link to="/admin/model">
+              <Link to="/admin/data-ai" search={{ tab: "model" }}>
                 {t("admin.botPage.goToModelSettings")}
               </Link>
             </Button>

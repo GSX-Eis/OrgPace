@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next"
 import {
   EmployeeRequestsService,
   type InboxChangeItemDetail,
-  type InboxExtensionRequestDetail,
   type InboxProfileRequestDetail,
   type InboxPublic,
   type InboxWorkloadRequestDetail,
@@ -18,6 +17,7 @@ import { Button } from "@/components/ui/button"
 import i18n from "@/i18n"
 import { formatDate, formatDateRange, formatPercent } from "@/i18n/format"
 import { cn } from "@/lib/utils"
+import { InboxReviewDrawer } from "./InboxReviewDrawer"
 
 function dateTimeLabel(value: string | null | undefined) {
   return value
@@ -350,88 +350,18 @@ function WorkloadRequestResultDetail({
   )
 }
 
-function ExtensionRequestResultDetail({
-  detail,
-  fallbackCreatedAt,
-}: {
-  detail: InboxExtensionRequestDetail
-  fallbackCreatedAt: string
-}) {
-  const { t } = useTranslation()
-  const status = capacityStatusMeta(t)[detail.status]
-  const targetDate = detail.new_due_date ?? detail.requested_due_date
-  return (
-    <div className="space-y-2.5 rounded-lg border border-surface-border bg-muted/20 p-3 text-sm">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span
-          className={cn(
-            "rounded-full border px-2 py-0.5 font-medium leading-none",
-            status.className,
-          )}
-        >
-          {status.label}
-        </span>
-        {detail.reviewer_name && (
-          <span>
-            {t("inbox.extensionDetail.reviewer", {
-              name: detail.reviewer_name,
-            })}
-          </span>
-        )}
-        <span>
-          {t("inbox.extensionDetail.time", {
-            time: dateTimeLabel(detail.decided_at ?? fallbackCreatedAt),
-          })}
-        </span>
-      </div>
-      <p>
-        <span className="text-muted-foreground">
-          {t("inbox.extensionDetail.capabilityLabel")}
-        </span>
-        <span className="font-medium">{detail.capability_name}</span>
-      </p>
-      <p>
-        <span className="text-muted-foreground">
-          {t("inbox.extensionDetail.changeLabel")}
-        </span>
-        {detail.status === "approved"
-          ? t("inbox.extensionDetail.changeApproved", {
-              before: detail.before_due_date ?? "—",
-              after: targetDate,
-            })
-          : t("inbox.extensionDetail.changeRequested", {
-              before: detail.before_due_date ?? "—",
-              after: targetDate,
-            })}
-      </p>
-      <p className="whitespace-pre-wrap break-words">
-        <span className="text-muted-foreground">
-          {t("inbox.extensionDetail.reasonLabel")}
-        </span>
-        {detail.reason}
-      </p>
-      {detail.decision_note && (
-        <p className="whitespace-pre-wrap break-words rounded-md bg-muted/50 px-2.5 py-1.5">
-          <span className="font-medium">
-            {t("inbox.extensionDetail.managerReason")}
-          </span>
-          {detail.decision_note}
-        </p>
-      )}
-    </div>
-  )
-}
-
 export function InboxApprovalDetail({
   orgId,
   item,
   employeeId,
   onActionClick,
+  onDecided,
 }: {
   orgId: string
   item: InboxPublic
   employeeId: string | null | undefined
   onActionClick: () => void
+  onDecided: (decidedId: string) => void
 }) {
   const { t, i18n: i18next } = useTranslation()
   const query = useQuery({
@@ -447,11 +377,7 @@ export function InboxApprovalDetail({
   if (query.isPending) return <ProfileLoading />
   if (query.isError) return <ProfileError retry={() => query.refetch()} />
   const detail = query.data
-  if (
-    !detail.profile_request &&
-    !detail.workload_request &&
-    !detail.extension_request
-  ) {
+  if (!detail.profile_request && !detail.workload_request) {
     if (item.kind === "capacity" || item.question_id) return null
     return (
       <p className="text-sm text-muted-foreground">
@@ -473,25 +399,38 @@ export function InboxApprovalDetail({
           fallbackCreatedAt={item.created_at}
         />
       )}
-      {detail.extension_request && (
-        <ExtensionRequestResultDetail
-          detail={detail.extension_request}
-          fallbackCreatedAt={item.created_at}
+      {detail.workload_request?.status === "pending" && (
+        <InboxReviewDrawer
+          orgId={orgId}
+          rowKey={`workload:${detail.workload_request.request_id}`}
+          onDecided={() => onDecided(item.id)}
         />
       )}
       {detail.profile_request &&
         item.request_id &&
         item.kind === "review_requested" &&
         !item.done_at && (
-          <Button variant="outline" size="sm" asChild>
-            <Link
-              to="/reviews/$requestId"
-              params={{ requestId: item.request_id }}
-              onClick={onActionClick}
-            >
-              {t("inbox.approvalDetail.reviewAction")}
-            </Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <InboxReviewDrawer
+              orgId={orgId}
+              rowKey={`profile:${item.request_id}`}
+              onDecided={() => onDecided(item.id)}
+            />
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to="/reviews/$requestId"
+                params={{ requestId: item.request_id }}
+                onClick={onActionClick}
+              >
+                {t("inbox.approvalDetail.reviewAction")}
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/reviews" onClick={onActionClick}>
+                {t("inbox.approvalDetail.openWorkbench")}
+              </Link>
+            </Button>
+          </div>
         )}
       {detail.profile_request &&
         item.request_id &&

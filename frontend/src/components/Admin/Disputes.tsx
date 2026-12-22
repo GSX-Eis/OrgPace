@@ -42,7 +42,7 @@ export function Disputes({
         {t("admin.disputes.pendingCount", { count: query.data.length })}
       </p>
       {query.data.map((appeal) => (
-        <Resolve
+        <AppealResolve
           key={appeal.id}
           orgId={orgId}
           appeal={appeal}
@@ -52,17 +52,66 @@ export function Disputes({
     </div>
   )
 }
-function Resolve({
+const dash = "—"
+
+/** The appealed item before and after the decision, with the employee's pre-approval feedback. */
+export function AppealDetails({ appeal }: { appeal: AppealPublic }) {
+  const { t } = useTranslation()
+  const sides = [
+    ["before", appeal.before_level, appeal.before_statement],
+    ["after", appeal.after_level, appeal.after_statement],
+  ] as const
+  return (
+    <div className="space-y-3 text-sm">
+      <section
+        aria-label={t("admin.disputes.diffHeading")}
+        data-testid="appeal-diff"
+        className="space-y-2 rounded-md border border-surface-border p-3"
+      >
+        <h3 className="font-semibold">{t("admin.disputes.diffHeading")}</h3>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          {sides.map(([side, level, statement]) => (
+            <div key={side} data-testid={`appeal-${side}`} className="min-w-0">
+              <p className="font-medium">{t(`admin.disputes.${side}`)}</p>
+              <p className="font-mono">{level || dash}</p>
+              <p className="whitespace-pre-wrap break-words text-muted-foreground">
+                {statement || dash}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+      {appeal.employee_feedback && (
+        <p
+          data-testid="appeal-feedback"
+          className="whitespace-pre-wrap break-words"
+        >
+          {t("admin.disputes.feedback", { text: appeal.employee_feedback })}
+        </p>
+      )}
+      <p className="whitespace-pre-wrap break-words">
+        {t("admin.disputes.appealReason", { reason: appeal.reason })}
+      </p>
+    </div>
+  )
+}
+
+export function AppealResolve({
   orgId,
   appeal,
   isOwn,
+  onResolved,
 }: {
   orgId: string
   appeal: AppealPublic
   isOwn: boolean
+  onResolved?: () => void
 }) {
   const { t } = useTranslation()
   const [reason, setReason] = useState("")
+  // The tick belongs to this appeal: another appeal starts unticked.
+  const [confirmedId, setConfirmedId] = useState<string | null>(null)
+  const confirmed = confirmedId === appeal.id
   const client = useQueryClient()
   const resolve = useMutation({
     mutationFn: (status: "upheld" | "reopened") =>
@@ -70,7 +119,10 @@ function Resolve({
         path: { org_id: orgId, appeal_id: appeal.id },
         body: { status, reason },
       }),
-    onSuccess: () => client.invalidateQueries(),
+    onSuccess: async () => {
+      await client.invalidateQueries()
+      onResolved?.()
+    },
   })
   return (
     <section
@@ -84,14 +136,18 @@ function Resolve({
       >
         {t("admin.disputes.viewProfileLink")}
       </Link>
-      <p className="whitespace-pre-wrap break-words">
-        {t("admin.disputes.appealReason", { reason: appeal.reason })}
-      </p>
+      <AppealDetails appeal={appeal} />
       <SetupError error={resolve.error} />
       {isOwn && (
-        <p id={`self-appeal-${appeal.id}`}>
-          {t("admin.disputes.ownAppealNotice")}
-        </p>
+        <div
+          id={`self-appeal-${appeal.id}`}
+          role="alert"
+          data-testid="self-approval-forbidden"
+          className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          <p className="font-semibold">{t("reviews.gate.selfTitle")}</p>
+          <p>{t("admin.disputes.ownAppealNotice")}</p>
+        </div>
       )}
       {!isOwn && (
         <>
@@ -106,11 +162,30 @@ function Resolve({
               onChange={(event) => setReason(event.target.value)}
             />
           </label>
+          <p
+            role="note"
+            data-testid="appeal-privacy-note"
+            className="text-xs text-muted-foreground"
+          >
+            {t("admin.disputes.reasonPrivacyNote")}
+          </p>
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              data-testid="appeal-confirm-check"
+              className="mt-0.5"
+              checked={confirmed}
+              onChange={(e) =>
+                setConfirmedId(e.target.checked ? appeal.id : null)
+              }
+            />
+            <span>{t("admin.disputes.confirmLabel")}</span>
+          </label>
           <div className="flex flex-wrap gap-3">
             {(["upheld", "reopened"] as const).map((status) => (
               <Button
                 key={status}
-                disabled={!reason.trim() || resolve.isPending}
+                disabled={!reason.trim() || !confirmed || resolve.isPending}
                 onClick={() => resolve.mutate(status)}
               >
                 {status === "upheld"

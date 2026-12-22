@@ -42,6 +42,13 @@ def list_disputes(
     return appeal.list_disputes(principal, session, employee_id=employee_id)
 
 
+@router.get("/mine")
+def list_my_appeals(
+    principal: OrgPrincipalDep, session: SessionDep
+) -> list[AppealPublic]:
+    return appeal.list_my_appeals(principal, session)
+
+
 @router.get("/{appeal_id}")
 def read_appeal(
     principal: OrgPrincipalDep, session: SessionDep, appeal_id: UUID

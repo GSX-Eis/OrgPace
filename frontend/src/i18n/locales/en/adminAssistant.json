@@ -95,7 +95,7 @@
     "replied": "Replied",
     "accepted": "Accepted",
     "withdrawn": "Withdrawn",
-    "preview": "Pending Confirmation",
+    "preview": "To verify",
     "applied": "Imported",
     "active": "Active",
     "inactive": "Inactive",
@@ -123,7 +123,7 @@
     "applyConfirmTitle": "Confirm Changes",
     "reconfirmStatus": "Please confirm again",
     "statuses": {
-      "draft": "Pending Confirmation",
+      "draft": "To verify",
       "applied": "Applied",
       "discarded": "Discarded",
       "stale": "Content updated; please preview again",

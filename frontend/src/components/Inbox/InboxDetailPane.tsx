@@ -6,9 +6,10 @@ import { SectionCard } from "@/components/Common/WorkbenchPrimitives"
 import { dateLabel } from "@/components/Profile/fields"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { CollabInvitationCard } from "./CollabInvitationCard"
 import { InboxApprovalDetail } from "./InboxApprovalDetail"
 import { messageText, resolveInboxTarget } from "./inboxTarget"
-import { KindBadge } from "./KindBadge"
+import { KindBadge, TrackBadge } from "./KindBadge"
 import { QuestionAnswer } from "./QuestionAnswer"
 
 function InboxTargetButton({
@@ -41,6 +42,7 @@ export function InboxDetailPane({
   onMarkRead,
   onAnswerStart,
   onAnswered,
+  onDecided,
 }: {
   orgId: string
   employeeId: string | null | undefined
@@ -52,16 +54,20 @@ export function InboxDetailPane({
   onMarkRead: () => void
   onAnswerStart: () => void
   onAnswered: () => void
+  onDecided: (decidedId: string) => void
 }) {
   const { t } = useTranslation()
   const target = item ? resolveInboxTarget(item) : null
+  const isCollabPatch = Boolean(
+    item && item.target_type === "collab_patch" && item.target_id,
+  )
   const hasDetailBody =
     !!item &&
     Boolean(
       item.question_id ||
         item.request_id ||
         item.workload_request_id ||
-        item.extension_request_id ||
+        isCollabPatch ||
         target,
     )
   return (
@@ -87,6 +93,7 @@ export function InboxDetailPane({
           >
             <header className="flex flex-wrap items-center gap-2 border-surface-border border-b px-3 py-2 sm:px-4">
               <KindBadge kind={item.kind} />
+              <TrackBadge item={item} />
               <time
                 dateTime={item.created_at}
                 className="text-xs text-muted-foreground"
@@ -110,15 +117,14 @@ export function InboxDetailPane({
             </h2>
             {hasDetailBody && (
               <div className="space-y-3 border-surface-border border-t p-3 sm:p-4">
-                {(item.request_id ||
-                  item.workload_request_id ||
-                  item.extension_request_id) && (
+                {(item.request_id || item.workload_request_id) && (
                   <InboxApprovalDetail
                     key={item.id}
                     orgId={orgId}
                     item={item}
                     employeeId={employeeId}
                     onActionClick={onMarkRead}
+                    onDecided={onDecided}
                   />
                 )}
                 {item.question_id && (
@@ -128,6 +134,14 @@ export function InboxDetailPane({
                     questionId={item.question_id}
                     onAnswerStart={onAnswerStart}
                     onAnswered={onAnswered}
+                  />
+                )}
+                {isCollabPatch && (
+                  <CollabInvitationCard
+                    key={item.id}
+                    orgId={orgId}
+                    item={item}
+                    onDecided={onAnswered}
                   />
                 )}
                 {target && (

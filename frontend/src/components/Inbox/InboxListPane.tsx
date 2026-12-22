@@ -16,7 +16,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { messageText } from "./inboxTarget"
-import { inboxKinds, KindBadge, kindLabel } from "./KindBadge"
+import { inboxKinds, KindBadge, kindLabel, TrackBadge } from "./KindBadge"
+
+export type InboxView = "pending" | "notice" | "all"
+const VIEWS: InboxView[] = ["pending", "notice", "all"]
 
 export function InboxListPane({
   data,
@@ -26,11 +29,11 @@ export function InboxListPane({
   rows,
   selectedId,
   hasSelection,
-  pendingOnly,
+  view,
   unreadOnly,
   kind,
   skip,
-  onPendingChange,
+  onViewChange,
   onUnreadChange,
   onKindChange,
   onPageChange,
@@ -43,11 +46,11 @@ export function InboxListPane({
   rows: InboxPublic[]
   selectedId: string | undefined
   hasSelection: boolean
-  pendingOnly: boolean
+  view: InboxView
   unreadOnly: boolean
   kind: InboxKind | undefined
   skip: number
-  onPendingChange: (pending: boolean) => void
+  onViewChange: (view: InboxView) => void
   onUnreadChange: (unread: boolean) => void
   onKindChange: (kind: InboxKind | undefined) => void
   onPageChange: (nextSkip: number) => void
@@ -63,23 +66,35 @@ export function InboxListPane({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-surface-border border-b px-3 py-2.5">
-        <fieldset className="inline-flex min-w-0 gap-0.5 rounded-md bg-muted p-0.5">
+        <fieldset className="inline-flex min-w-0 max-w-full flex-wrap gap-0.5 rounded-md bg-muted p-0.5">
           <legend className="sr-only">{t("inbox.list.viewLegend")}</legend>
-          {[true, false].map((pending) => (
-            <Button
-              key={String(pending)}
-              variant="ghost"
-              size="sm"
-              className="h-7 aria-pressed:bg-surface aria-pressed:shadow-xs"
-              aria-pressed={pendingOnly === pending}
-              onClick={() => onPendingChange(pending)}
-            >
-              {pending ? t("inbox.list.pendingTab") : t("inbox.list.allTab")}
-              <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums">
-                {(pending ? data?.pending_count : data?.total_count) ?? 0}
-              </span>
-            </Button>
-          ))}
+          {VIEWS.map((entry) => {
+            const count =
+              entry === "pending"
+                ? data?.pending_count
+                : entry === "all"
+                  ? data?.total_count
+                  : view === "notice"
+                    ? data?.count
+                    : undefined
+            return (
+              <Button
+                key={entry}
+                variant="ghost"
+                size="sm"
+                className="h-7 aria-pressed:bg-surface aria-pressed:shadow-xs"
+                aria-pressed={view === entry}
+                onClick={() => onViewChange(entry)}
+              >
+                {t(`inbox.list.${entry}Tab`)}
+                {count !== undefined && (
+                  <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums">
+                    {count}
+                  </span>
+                )}
+              </Button>
+            )
+          })}
         </fieldset>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -147,7 +162,10 @@ export function InboxListPane({
                   />
                   <span className="min-w-0 flex-1 space-y-1">
                     <span className="flex flex-wrap items-center justify-between gap-1">
-                      <KindBadge kind={row.kind} />
+                      <span className="flex flex-wrap items-center gap-1">
+                        <KindBadge kind={row.kind} />
+                        <TrackBadge item={row} />
+                      </span>
                       <time
                         dateTime={row.created_at}
                         className="text-xs text-muted-foreground"

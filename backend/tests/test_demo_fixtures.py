@@ -80,10 +80,16 @@ def test_org_models_derived_from_metadata_cover_all_tenant_tables_in_fk_order() 
         for table in SQLModel.metadata.sorted_tables
         if table.name.startswith("planning_")
     }
-    assert len(capacity_tables) >= 20
-    assert len(planning_tables) >= 3
+    collab_tables = {
+        table.name
+        for table in SQLModel.metadata.sorted_tables
+        if table.name.startswith("collab_")
+    }
+    assert len(capacity_tables) == 10
+    assert planning_tables == set()
+    assert len(collab_tables) == 9
     assert capacity_tables <= set(derived_names)
-    assert planning_tables <= set(derived_names)
+    assert collab_tables <= set(derived_names)
 
     pos = {name: idx for idx, name in enumerate(derived_names)}
     for name in derived_names:

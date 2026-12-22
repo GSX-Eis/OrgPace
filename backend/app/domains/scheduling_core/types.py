@@ -81,6 +81,7 @@ class CommitmentEdge:
     start_date: date
     end_date: date
     role_in_work: str = "execution"
+    is_hold: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +154,7 @@ class WorldGraph:
     relations: tuple[RelationEdge, ...] = ()
     commitments: tuple[CommitmentEdge, ...] = ()
     capability_levels: tuple[str, ...] = ("junior", "mid", "senior", "expert")
+    external_works: tuple[WorkNode, ...] = ()
 
     def person(self, pid: str) -> PersonNode | None:
         return next((p for p in self.people if p.person_id == pid), None)

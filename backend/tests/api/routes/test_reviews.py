@@ -1,12 +1,16 @@
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from datetime import timedelta
+from threading import Barrier, Event
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, event, text
+from pydantic import ValidationError
+from sqlalchemy import delete, event, func, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, select
 
@@ -14,6 +18,7 @@ from app.authz.deps import get_org_principal
 from app.authz.principal import Principal
 from app.core.config import settings
 from app.core.db import engine
+from app.domains.audit.models import AuditEvent
 from app.domains.base import utc_now
 from app.domains.capability.schemas import DictionaryDefinition
 from app.domains.capability.service import get_schema, list_capabilities, save_version
@@ -43,11 +48,22 @@ from app.domains.org.models import (
     Role,
     RoleGrant,
 )
-from app.domains.profile.models import ClaimEvidence, EvidenceRelation, ProfileVersion
+from app.domains.profile.models import (
+    ClaimEvidence,
+    EvidenceRelation,
+    ProfileClaim,
+    ProfileVersion,
+)
 from app.domains.review import service
+from app.domains.review.models import ReviewAppeal
 from app.domains.review.publish import current_claims, publish
 from app.domains.review.routing import can_review, review_assignment, reviewers_for
-from app.domains.review.schemas import DecisionInput, PendingReviews, ReviewSummary
+from app.domains.review.schemas import (
+    BatchApproveInput,
+    DecisionInput,
+    PendingReviews,
+    ReviewSummary,
+)
 from app.domains.work.models import Task, WorkEvent
 from app.models import User
 
@@ -63,9 +79,10 @@ def pending(
     *,
     items: list[dict] | None = None,
     role: str = "employee.platform",
+    principal: Principal | None = None,
 ) -> tuple[Principal, employee.ChangeRequestPublic]:
     subject = demo[1]["E02" if role == "employee.platform" else "E01"]
-    principal = actor(db, subject.org_id, f"{role}@demo.example.com")
+    principal = principal or actor(db, subject.org_id, f"{role}@demo.example.com")
     draft = employee.save_draft(
         principal,
         db,
@@ -562,6 +579,11 @@ def test_jira_only_and_retract_and_attach(demo: tuple, db: Session) -> None:
     attach_item.explanation = "经理过目后的补充解释"
     db.add(attach_item)
     db.flush()
+    row = next(
+        r for r in service.list_pending_reviews(reviewer, db).data if r.id == attach.id
+    )
+    level = original.level or "—"
+    assert row.capability_preview[0].endswith(f"{level} → {level}（仅补充依据）")
     service.decide(reviewer, db, attach.id, attach.revision, values(attach))
     db.commit()
     claim = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
@@ -1020,7 +1042,11 @@ def test_decide_checks_authority_before_revision_and_status(
         },
     )
     assert response.status_code == 403
-    assert response.json()["detail"] == "你不是当前审批人，或不能审批本人的请求"
+    assert response.json()["detail"] == (
+        "你不是当前审批人，或不能审批本人的请求"
+        if role == "admin"
+        else "不能审批本人的请求，请由汇报线上级处理"
+    )
 
 
 @pytest.mark.parametrize("op", [ChangeOp.ATTACH_EVIDENCE, ChangeOp.RETRACT])
@@ -1318,7 +1344,8 @@ def test_pending_inbox_matches_reference_with_constant_queries(
             )
         ).all():
             reviewers = reviewers_for(db, org_id, subject.id)
-            allowed = can_review(db, p, subject.id) is not None
+            rep = can_review(db, p, subject.id)
+            allowed = rep is not None
             if not allowed and not (p.is_org_admin and not reviewers):
                 continue
             count = len(
@@ -1344,6 +1371,7 @@ def test_pending_inbox_matches_reference_with_constant_queries(
                     item_count=count,
                     can_decide=allowed,
                     unavailable_reason=None if reviewers else "没有可用的审批人",
+                    revision=request.revision,
                 )
             )
         return PendingReviews(data=data, count=len(data))
@@ -1397,8 +1425,15 @@ def test_pending_inbox_matches_reference_with_constant_queries(
             statements.clear()
             actual = service.list_pending_reviews(p, db)
             new_count = len(statements)
-            assert actual == expected
-            assert new_count <= 7 < old_count
+            # Safe-batch fields are asserted by the dedicated NERE-2779 tests.
+            fields = {"acting_for_name", "has_employee_feedback", "capability_preview"}
+            skip = {
+                "data": {
+                    "__all__": fields | {"safe_batch_eligible", "batch_block_reasons"}
+                }
+            }
+            assert actual.model_dump(exclude=skip) == expected.model_dump(exclude=skip)
+            assert new_count <= 12 < old_count
             if p == upper_p:
                 assert new_count == small_count
                 assert any(
@@ -1423,3 +1458,326 @@ def test_pending_inbox_matches_reference_with_constant_queries(
                 )
     finally:
         event.remove(bind, "before_cursor_execute", record)
+
+
+def _versions(db: Session, org_id: UUID) -> int:
+    return db.exec(
+        select(func.count())
+        .select_from(ProfileVersion)
+        .where(ProfileVersion.org_id == org_id)
+    ).one()
+
+
+def _approve(client: TestClient, demo: tuple, request: Any) -> dict:
+    response = client.post(
+        f"{demo[0]}/reviews/{request.id}/decisions",
+        headers=demo[2]["manager"],
+        json={
+            "revision": request.revision,
+            "decisions": [d.model_dump(mode="json") for d in values(request)],
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+ITEM = {"statement": "合成新增", "owner_statement": "合成依据", "level": "routine"}
+
+
+def _batch(c, demo, rs, role="manager", bump=0, **body):  # noqa: ANN001, ANN003, ANN202
+    items = [{"request_id": str(r.id), "revision": r.revision + bump} for r in rs]
+    json = {"items": items, "confirmed": True, **body}
+    return c.post(f"{demo[0]}/reviews/batch-approve", headers=demo[2][role], json=json)
+
+
+def _add(key: str) -> list[dict]:
+    return [{"op": "add", "capability_key": key, **ITEM}]
+
+
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("clean", 200),
+        ("objection", 422),
+        ("objection_mixed", 422),
+        ("same_subject", 422),
+        ("appeal", 422),
+        ("handover", 422),
+        ("unconfirmed", 422),
+        ("numeric_confirmed", 422),
+        ("stale", 409),
+        ("self", 403),
+        ("outsider", 403),
+        ("outsider_stale", 403),
+    ],
+)
+def test_batch_approve_server_whitelist_nere2779(
+    demo: tuple, client: TestClient, db: Session, case: str, status: int
+) -> None:
+    owner, request = pending(
+        db, demo, role="manager.platform" if case == "self" else "employee.platform"
+    )
+    batch = [request]
+    item = db.get(ChangeItem, request.items[0].id)
+    if case.startswith("objection"):
+        item.objection = "我不同意这条判断"
+    if case == "objection_mixed":  # one unsafe request rejects the whole batch
+        batch.insert(0, pending(db, demo, items=_add("technical_docs"))[1])
+    if (
+        case == "same_subject"
+    ):  # NERE-2819: two versions for one person block each other's rollback
+        batch.append(pending(db, demo, items=_add("technical_docs"))[1])
+    if case == "appeal":
+        db.add(
+            ReviewAppeal(
+                org_id=owner.org_id,
+                request_id=request.id,
+                item_id=item.id,
+                employee_id=owner.employee_id,
+                reason="合成申诉",
+            )
+        )
+    if case == "handover":
+        db.get(
+            ProfileChangeRequest, request.id
+        ).submitted_via = SubmissionVia.ADMIN_HANDOVER
+    db.commit()
+    before = _versions(db, owner.org_id)
+    if case in ("clean", "objection", "appeal", "handover"):
+        data = client.get(f"{demo[0]}/reviews", headers=demo[2]["manager"]).json()[
+            "data"
+        ]
+        row = next(r for r in data if r["id"] == str(request.id))
+        assert row["safe_batch_eligible"] is (case == "clean")
+        assert bool(row["batch_block_reasons"]) is (case != "clean")
+        assert row["has_employee_feedback"] is (case == "objection")
+        assert row["capability_preview"]
+    bad = {"unconfirmed": False, "numeric_confirmed": 1}
+    role = "admin" if case.startswith("outsider") else "manager"
+    stale = int(case.endswith("stale"))
+    extra = {"confirmed": bad[case]} if case in bad else {}
+    response = _batch(client, demo, batch, role, stale, **extra)
+    assert response.status_code == status, response.text
+    db.expire_all()
+    assert _versions(db, owner.org_id) == before + (case == "clean")
+    if case != "clean":  # no partial commit may leave a decision row behind
+        ids = [r.id for r in batch]
+        assert not db.exec(
+            select(ReviewDecision.id).where(col(ReviewDecision.request_id).in_(ids))
+        ).first()
+    for r in batch:
+        assert db.get(ProfileChangeRequest, r.id).status == (
+            RequestStatus.APPROVED if case == "clean" else RequestStatus.PENDING_REVIEW
+        )
+    if case == "clean":
+        row = response.json()["data"][0]
+        audit = db.get(AuditEvent, UUID(row["audit_event_id"]))
+        assert audit.action == "change_request.decided"
+        assert row["published_version_id"] == audit.details["published_version_id"]
+
+
+def test_batch_approve_input_caps_items_nere2819() -> None:
+    items = [{"request_id": uuid4(), "revision": 1} for _ in range(51)]
+    with pytest.raises(ValidationError):
+        BatchApproveInput(items=items, confirmed=True)
+    assert len(BatchApproveInput(items=items[:50], confirmed=True).items) == 50
+
+
+@pytest.mark.parametrize(
+    ("kind", "suffix"), [("statement", "（陈述更新）"), ("retract", "（移除判断）")]
+)
+def test_capability_preview_names_the_real_operation_nere2819(
+    demo: tuple, db: Session, kind: str, suffix: str
+) -> None:
+    owner = actor(db, demo[1]["E02"].org_id, "employee.platform@demo.example.com")
+    original = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    assert original.level
+    item = (
+        {
+            "op": "modify",
+            "capability_key": "backend_api",
+            "statement": f"{original.statement}（补充）",
+            "owner_statement": "合成依据",
+            "level": original.level,  # same level: only the statement changes
+        }
+        if kind == "statement"
+        else {"op": "retract", "capability_key": "backend_api", "statement": "撤销"}
+    )
+    _, request = pending(db, demo, items=[item])
+    row = next(
+        r
+        for r in service.list_pending_reviews(manager(db, demo), db).data
+        if r.id == request.id
+    )
+    after = original.level if kind == "statement" else "—"
+    assert row.capability_preview[0].endswith(f"{original.level} → {after}{suffix}")
+
+
+@pytest.mark.parametrize(
+    ("who", "status", "coded"),
+    [("manager", 403, True), ("admin", 403, False), ("missing", 404, False)],
+)
+def test_get_review_separates_self_forbidden_and_missing_nere2779(
+    demo: tuple, client: TestClient, db: Session, who: str, status: int, coded: bool
+) -> None:
+    role = "manager.platform" if who == "manager" else "employee.platform"
+    _, request = pending(db, demo, role=role)
+    headers = {
+        **demo[2]["admin" if who == "admin" else "manager"],
+        "Origin": settings.FRONTEND_HOST,
+    }
+    response = client.get(
+        f"{demo[0]}/reviews/{uuid4() if who == 'missing' else request.id}",
+        headers=headers,
+    )
+    assert response.status_code == status
+    assert (response.headers.get("X-Error-Code") == "self_approval_forbidden") is coded
+    if coded:  # cross-origin web clients must be able to read the code
+        exposed = response.headers["Access-Control-Expose-Headers"].lower().split(",")
+        assert "x-error-code" in {name.strip() for name in exposed}
+
+
+@pytest.mark.parametrize("case", ["ok", "newer_version", "expired", "twice", "self"])
+def test_rollback_decision_is_append_only_nere2779(
+    demo: tuple, client: TestClient, db: Session, case: str
+) -> None:
+    url, _, auth = demo
+    owner, request = pending(db, demo)
+    original = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    _approve(client, demo, request)
+    published = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    event_row = db.exec(
+        select(AuditEvent).where(
+            AuditEvent.action == "change_request.decided",
+            AuditEvent.target_id == str(request.id),
+        )
+    ).one()
+    assert event_row.details["restorable_claims"] == [
+        {
+            "capability_key": "backend_api",
+            "published_claim_id": str(published.id),
+            "target_claim_id": str(original.id),
+        }
+    ]
+    if case == "newer_version":
+        _approve(
+            client,
+            demo,
+            pending(
+                db,
+                demo,
+                items=[{"op": "modify", "capability_key": "backend_api", **ITEM}],
+            )[1],
+        )
+    if case == "expired":
+        event_row.created_at = utc_now() - timedelta(hours=25)
+    if case == "self":  # an admin who owns the profile may not roll it back
+        member = db.exec(
+            select(OrgMembership).where(
+                OrgMembership.org_id == owner.org_id,
+                OrgMembership.user_id == owner.user_id,
+            )
+        ).one()
+        db.add(
+            RoleGrant(org_id=owner.org_id, membership_id=member.id, role=Role.ORG_ADMIN)
+        )
+    db.commit()
+
+    def counts() -> tuple[int, ...]:
+        models = (Evidence, ProfileClaim, ProfileVersion, ClaimEvidence)
+        return tuple(
+            db.exec(
+                select(func.count()).select_from(m).where(m.org_id == owner.org_id)
+            ).one()
+            for m in models
+        )
+
+    def rollback() -> Any:
+        db.expire_all()
+        headers = auth["employee" if case == "self" else "admin"]
+        return client.post(
+            f"{url}/audit-events/{event_row.id}/rollback", headers=headers
+        )
+
+    before, result = counts(), rollback()
+    if case == "twice":
+        assert result.status_code == 200
+        before, result = counts(), rollback()
+    assert result.status_code == {"ok": 200, "self": 403}.get(case, 409), result.text
+    after = counts()
+    if case != "ok":
+        assert after == before
+        return
+    assert (after[0], after[1] - 1, after[2] - 1) == (before[0], before[1], before[2])
+    assert after[3] > before[3]
+    restored = current_claims(db, owner.org_id, owner.employee_id)["backend_api"]
+    assert restored.supersedes_claim_id == published.id
+    assert restored.statement == original.statement
+    assert db.get(ProfileClaim, published.id).statement == published.statement
+    params = {"action": event_row.action}
+    listed = client.get(
+        f"{url}/audit-events", headers=auth["admin"], params=params
+    ).json()["data"]
+    assert next(e for e in listed if e["id"] == str(event_row.id))["rolled_back"]
+    assert db.exec(
+        select(InboxItem).where(
+            InboxItem.recipient_employee_id == owner.employee_id,
+            InboxItem.kind == InboxKind.PROFILE_EDITED,
+            col(InboxItem.message).contains("撤回"),
+        )
+    ).first()
+
+
+def test_reverse_batches_do_not_deadlock_nere2779(
+    demo: tuple, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org_id, people = demo[1]["E02"].org_id, demo[1]
+    user = User(
+        username=str(uuid4()), email=f"{uuid4()}@example.com", hashed_password="unused"
+    )
+    db.add(user)
+    db.flush()
+    db.add(OrgMembership(org_id=org_id, user_id=user.id, employee_id=people["E03"].id))
+    db.commit()
+    keys = [c.key for c in list_capabilities(db, org_id, get_schema(db, org_id).id)]
+    owners = {
+        "E02": actor(db, org_id, "employee.platform@demo.example.com"),
+        "E03": get_org_principal(org_id, user, db),
+    }
+    ids = {}
+    for code, who in owners.items():
+        free = [k for k in keys if k not in current_claims(db, org_id, people[code].id)]
+        ids[code] = [
+            pending(db, demo, principal=who, items=_add(k))[1] for k in free[:2]
+        ]
+    batches = [(ids["E02"][0], ids["E03"][0]), (ids["E03"][1], ids["E02"][1])]
+    real, mgr, barrier = service.decide, manager(db, demo), Barrier(2)
+    reached, which = (Event(), Event()), threading.local()
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        result = real(*args, **kwargs)
+        if not reached[which.index].is_set():
+            # First decide done: this batch now holds its first employee lock.
+            reached[which.index].set()
+            # Wait (bounded) until the other batch holds its own first lock too;
+            # with correct lock ordering it is blocked behind us and we just time out.
+            reached[1 - which.index].wait(timeout=0.15)
+            time.sleep(0.02)  # let the peer move on to the lock we hold
+        return result
+
+    monkeypatch.setattr(service, "decide", slow)
+
+    def run(index: int, batch: tuple) -> int:
+        which.index = index
+        body = BatchApproveInput(
+            items=[{"request_id": r.id, "revision": r.revision} for r in batch],
+            confirmed=True,
+        )
+        with Session(engine) as session:
+            barrier.wait(timeout=15)
+            published = len(service.batch_approve(mgr, session, body).data)
+            session.commit()
+            return published
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(run, range(2), batches)) == [2, 2]

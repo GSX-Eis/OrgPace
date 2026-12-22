@@ -50,7 +50,7 @@ from app.domains.review.routing import can_review, can_review_any, reviewable_em
 from app.models import User
 from tests.api.routes.test_mcp import call as mcp_call
 from tests.api.routes.test_mcp import initialize, token_for
-from tests.api.routes.test_reviews import actor, manager, pending, values
+from tests.api.routes.test_reviews import _batch, actor, manager, pending, values
 from tests.utils.migrations import migrate
 
 
@@ -202,6 +202,28 @@ def test_delegate_reads_decides_and_notifies_without_employee(
     }
 
 
+def test_batch_approve_keeps_acting_for_trail_nere2779(
+    demo: tuple, db: Session, client: TestClient
+) -> None:
+    setup_delegation(db, demo)
+    mgr = manager(db, demo)
+    delegate = actor(db, mgr.org_id, "admin@demo.example.com")
+    _, request = pending(db, demo)
+    row = next(
+        r for r in service.list_pending_reviews(delegate, db).data if r.id == request.id
+    )
+    assert row.safe_batch_eligible and row.acting_for_name
+    response = _batch(client, demo, [request], "admin")
+    assert response.status_code == 200, response.text
+    result = response.json()["data"][0]
+    assert result["acting_for_name"] == row.acting_for_name
+    decision = db.get(ReviewDecision, UUID(result["decision_id"]))
+    assert decision.acting_for_user_id == mgr.user_id
+    audit = db.get(AuditEvent, UUID(result["audit_event_id"]))
+    assert audit.details["acting_for_user_id"] == str(mgr.user_id)
+    assert audit.details["delegation_mode"] == "org_hierarchy"
+
+
 @pytest.mark.usefixtures("enable_external_mcp")
 @pytest.mark.parametrize("channel", ["web", "mcp"])
 @pytest.mark.parametrize("ending", ["approved", "revoked", "disabled"])
@@ -287,7 +309,8 @@ def test_cross_department_employee_delegate_evidence_is_request_scoped(
         f"/employees/{subject.id}/profile",
         f"/employees/{subject.id}/evidence",
     ):
-        assert client.get(base + path, headers=web_headers).status_code == 404
+        expected_code = 403 if path.endswith("/profile") else 404
+        assert client.get(base + path, headers=web_headers).status_code == expected_code
     if ending == "approved":
         status, result = invoke("decide_review_items")
         assert status == 200 and result["status"] == "approved", result

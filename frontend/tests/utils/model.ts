@@ -18,6 +18,106 @@ export const dictionaryDefinitions = [
   },
 ]
 
+const COPILOT_ANSWERS: ReadonlyArray<[string, string]> = [
+  [
+    "E8 部门经理可见范围",
+    "部门经理（E8）仅可查看获授权部门及其全部下级部门成员的画像与证据，restricted 受限自述按服务端 Principal 权限计算隔离。",
+  ],
+  [
+    "绩效、薪酬或晋升",
+    "正式画像仅用于跨部门协同找人，严禁用于绩效考核、薪酬定级或晋升判断。",
+  ],
+  [
+    "无需审批 (E51)",
+    "免经理确认由本人确认后发布为「暂定」；无需审批（E51）仅按显式开启的类别生效并触发高风险二次确认。",
+  ],
+]
+
+function onboardingCopilotReply(lastRaw: string): string | undefined {
+  return COPILOT_ANSWERS.find(([needle]) => lastRaw.includes(needle))?.[1]
+}
+
+function onboardingChangeSetItems(lastRaw: string) {
+  if (
+    lastRaw.includes("apply_capability_template") &&
+    lastRaw.includes("tech-rnd")
+  ) {
+    return [
+      {
+        function: "apply_capability_template",
+        args: { template_id: "tech-rnd" },
+      },
+      {
+        function: "update_employee_fields",
+        args: { fields: ["job_family", "work_location"] },
+      },
+    ]
+  }
+  if (lastRaw.includes("最小试点团队")) {
+    return [
+      {
+        function: "draft_roster_from_material",
+        args: {
+          materials: [{ attachment_id: null, label: "试点团队花名册" }],
+          rows: [
+            {
+              action: "onboard",
+              employee_code: "PT001",
+              display_name: "试点研发一",
+              department: "研发部",
+              email: `pt1-${crypto.randomUUID()}@example.com`,
+            },
+            {
+              action: "onboard",
+              employee_code: "PT002",
+              display_name: "试点研发二",
+              department: "研发部",
+              email: `pt2-${crypto.randomUUID()}@example.com`,
+            },
+            {
+              action: "onboard",
+              employee_code: "PT003",
+              display_name: "试点交付一",
+              department: "产品交付部",
+              email: `pt3-${crypto.randomUUID()}@example.com`,
+            },
+            {
+              action: "onboard",
+              employee_code: "PT004",
+              display_name: "试点交付二",
+              department: "产品交付部",
+              email: `pt4-${crypto.randomUUID()}@example.com`,
+            },
+          ],
+        },
+      },
+    ]
+  }
+  if (lastRaw.includes("签发首批账号")) {
+    return [{ function: "issue_accounts", args: { regenerate_pending: false } }]
+  }
+  if (lastRaw.includes("轻量敏捷协作")) {
+    return [
+      {
+        function: "update_approval_policy",
+        args: { require_manager: false, owner_review_days: 7 },
+      },
+      {
+        function: "update_capacity_settings",
+        args: { enabled: true, default_allocation_cap_percent: 75 },
+      },
+      {
+        function: "update_collab_settings",
+        args: {
+          visibility_mode: "open",
+          approval_mode: "direct_consent",
+        },
+      },
+    ]
+  }
+  return undefined
+}
+
 // The worker calls this local transport; no external model is used in E2E.
 export const test = base.extend<{ modelUrl: string }>({
   modelUrl: async ({ baseURL }, use) => {
@@ -79,7 +179,11 @@ export const test = base.extend<{ modelUrl: string }>({
             ? JSON.parse(last.content).id
             : undefined
           : undefined
-      const finish = toolResult && !jiraSecret && !previewId
+      const lastRaw = JSON.stringify(last)
+      const copilotReply =
+        admin && !toolResult ? onboardingCopilotReply(lastRaw) : undefined
+      const finish =
+        (toolResult && !jiraSecret && !previewId) || copilotReply !== undefined
       const content = request.messages.find(
         (m: { role: string }) => m.role === "user",
       ).content
@@ -116,11 +220,13 @@ export const test = base.extend<{ modelUrl: string }>({
             delta: finish
               ? {
                   role: "assistant",
-                  content: admin
-                    ? "请核对确认卡，点击后才生效。"
-                    : chat
-                      ? "已提交"
-                      : "已完成",
+                  content:
+                    copilotReply ??
+                    (admin
+                      ? "请核对确认卡，点击后才生效。"
+                      : chat
+                        ? "已提交"
+                        : "已完成"),
                 }
               : {
                   role: "assistant",
@@ -249,6 +355,14 @@ export const test = base.extend<{ modelUrl: string }>({
         ],
       }
       const calls = chunk.choices[0].delta.tool_calls
+      const onboardingItems =
+        admin && !toolResult ? onboardingChangeSetItems(lastRaw) : undefined
+      if (onboardingItems && calls?.[0]) {
+        calls[0].function = {
+          name: "propose_changes",
+          arguments: JSON.stringify({ items: onboardingItems }),
+        }
+      }
       if (admin && !toolResult && JSON.stringify(last).includes("换模型")) {
         const tool = calls?.[0]
         if (tool) {

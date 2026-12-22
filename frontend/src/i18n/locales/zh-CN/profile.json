@@ -7,7 +7,7 @@
     "assessment_status": {
       "confirmed": "已确认",
       "tentative": "暂定",
-      "disputed": "存在争议"
+      "disputed": "申诉中"
     },
     "fill_status": {
       "not_started": "未开始",
@@ -25,7 +25,7 @@
       "pending_employee": "待本人确认",
       "pending_manager": "待经理审批",
       "published": "已发布",
-      "disputed": "存在争议"
+      "disputed": "申诉中"
     },
     "evidence_quality": {
       "sufficient": "覆盖充分",
@@ -50,7 +50,7 @@
     }
   },
   "initialStatus": {
-    "unknown": "状态待确认",
+    "unknown": "状态待核实",
     "labels": {
       "waiting_source": "等待接入工作记录",
       "no_records": "没有工作记录",
@@ -298,10 +298,10 @@
     "importedProfileName": "管理员导入的画像",
     "initialDraftName": "初始画像草稿",
     "pendingSummary": "{{prefix}}{{name}} · {{count}} 项改动",
-    "importIntroOwner": "由管理员导入，尚未生效。你可以直接提交、修改或提出异议。",
-    "importIntroOther": "由管理员导入，尚未生效。本人可以直接提交、修改或提出异议。",
-    "initialIntroOwner": "根据工作记录初步整理，尚未生效。你可以直接提交、修改或提出异议。",
-    "initialIntroOther": "根据工作记录初步整理，尚未生效。本人可以直接提交、修改或提出异议。",
+    "importIntroOwner": "由管理员导入，尚未生效。你可以直接提交、修改或提出补充反馈。",
+    "importIntroOther": "由管理员导入，尚未生效。本人可以直接提交、修改或提出补充反馈。",
+    "initialIntroOwner": "根据工作记录初步整理，尚未生效。你可以直接提交、修改或提出补充反馈。",
+    "initialIntroOther": "根据工作记录初步整理，尚未生效。本人可以直接提交、修改或提出补充反馈。",
     "noInitialItems": "暂未匹配到对应的工作记录，你可以手动补充。",
     "supplementInitial": "补充初始画像",
     "draftItemAria": "草稿改动：{{name}}",
@@ -311,7 +311,7 @@
     "noNote": "暂无说明",
     "uncertaintyColon": "待核实点：",
     "edit": "修改",
-    "objection": "提异议",
+    "objection": "补充反馈",
     "submitDirectly": "直接提交",
     "groupSummary": "{{title}} · {{count}} 条",
     "assignmentFeedback": "工作反馈",
@@ -343,7 +343,7 @@
       "mcp": "MCP",
       "import": "导入",
       "bot": "AI 助手",
-      "admin_handover": "管理员送审",
+      "admin_handover": "管理员提交审批",
       "im": "IM",
       "policy": "按规则自动生效",
       "sync": "同步自动补充",
@@ -400,14 +400,14 @@
       "continueEditing": "继续编辑",
       "reloadLatest": "重新预览最新内容",
       "loadingPreview": "正在读取预览…",
-      "currentChangedAt": "该项已于 {{time}} 被更新，本次提交将基于最新内容送审。",
+      "currentChangedAt": "该项已于 {{time}} 被更新，本次提交将基于最新内容提交审批。",
       "previewBefore": "修改前",
       "previewAfter": "修改后",
       "attachKeepOriginal": "补充依据，保留原判断",
       "retractItem": "移除此项",
       "ownerNote": "补充说明：{{text}}",
       "uncertaintyNote": "不确定之处：{{text}}",
-      "objectionNote": "异议原因：{{text}}",
+      "objectionNote": "审批前反馈原因：{{text}}",
       "relatedEvidence": "相关证据：",
       "none": "暂无",
       "reselectLevelWarning": "等级需要重新选择：{{warning}}",
@@ -417,7 +417,7 @@
       "levelLabel": "等级",
       "reselectLevelOption": "等级需要重新选择",
       "ownerNoteLabel": "补充说明",
-      "objectionLabel": "异议原因",
+      "objectionLabel": "审批前反馈原因",
       "selectedEvidenceAria": "已选证据",
       "evidenceRefFallback": "证据引用",
       "view": "查看",
@@ -428,7 +428,7 @@
       "removeChange": "移除此项改动",
       "addCapabilityLabel": "新增能力",
       "selectFromDictionary": "从当前词典选择",
-      "visibilityHint": "依据说明和异议仅本人及管辖经理可读。",
+      "visibilityHint": "依据说明和审批前反馈仅本人及管辖经理可读。",
       "backToEdit": "返回修改",
       "confirmSubmit": "确认提交",
       "previewAndSubmit": "预览并提交"

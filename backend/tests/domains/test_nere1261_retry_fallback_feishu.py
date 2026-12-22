@@ -432,16 +432,17 @@ def test_intent_matched_fallback_across_web_and_feishu(
         team_load_resp = core.turn(db, mgr, mgr_session.id, "查看团队负荷")
         assert "/capacity?tab=team" in team_load_resp.messages[0].text
 
-        # 5. Demand / collaboration intent -> capacity links
+        # 5. Demand / collaboration intent -> /collab link
         demand_resp = core.turn(db, p, session.id, "帮我发起一个跨部门协作需求")
-        assert "/capacity?tab=outgoing" in demand_resp.messages[0].text
-
-        plan_resp = core.turn(db, mgr, mgr_session.id, "再帮我模拟方案")
-        assert [link.href for link in plan_resp.messages[0].capacity_links] == [
-            "/reviews?type=demand"
+        assert "/collab" in demand_resp.messages[0].text
+        assert [link.href for link in demand_resp.messages[0].capacity_links] == [
+            "/collab"
         ]
-        employee_plan_resp = core.turn(db, p, session.id, "再帮我模拟方案")
-        assert employee_plan_resp.messages[0].capacity_links == []
+
+        plan_resp = core.turn(db, mgr, mgr_session.id, "协调排期并确认方案")
+        assert [link.href for link in plan_resp.messages[0].capacity_links] == [
+            "/collab"
+        ]
 
         # 6. Unclassified chitchat -> NO links at all
         chat_resp = core.turn(db, p, session.id, "你好，今天天气不错")

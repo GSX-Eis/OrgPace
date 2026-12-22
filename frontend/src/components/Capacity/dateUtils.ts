@@ -1,19 +1,38 @@
 export const DAY_MS = 86_400_000
 export const WEEK_MS = 7 * DAY_MS
 
+const MIN_ISO_YEAR = 1
+const MAX_ISO_YEAR = 9999
+
+/** Inclusive date bounds whose snapped Monday and exclusive +8-week end stay within 4-digit ISO years. */
+export const MIN_WINDOW_DATE = "0001-01-01"
+export const MAX_WINDOW_DATE = "9999-11-07"
+
 export type DateRange = {
   start_date: string
   end_date: string
 }
 
-/** Parse a strict YYYY-MM-DD calendar date into UTC midnight, rejecting rollovers like 2026-02-30. */
+function formatIsoDateUtc(ms: number): string | null {
+  if (!Number.isFinite(ms)) return null
+  const date = new Date(ms)
+  const year = date.getUTCFullYear()
+  // Guard against NaN from out-of-range Date timestamps before calling toISOString().
+  if (!(year >= MIN_ISO_YEAR && year <= MAX_ISO_YEAR)) return null
+  return date.toISOString().slice(0, 10)
+}
+
+/** Parse a strict YYYY-MM-DD calendar date (years 0001-9999) into UTC midnight, rejecting rollovers like 2026-02-30. */
 export function parseIsoDateUtc(value: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!match) return null
   const year = Number(match[1])
+  if (year < MIN_ISO_YEAR || year > MAX_ISO_YEAR) return null
   const month = Number(match[2]) - 1
   const day = Number(match[3])
-  const date = new Date(Date.UTC(year, month, day))
+  const date = new Date(0)
+  // Avoid Date.UTC's 0..99 -> 1900..1999 remapping so years 0001-0099 parse accurately.
+  date.setUTCFullYear(year, month, day)
   if (
     date.getUTCFullYear() !== year ||
     date.getUTCMonth() !== month ||
@@ -33,11 +52,41 @@ export function mondayUtcMs(date: Date): number {
 export function addDaysIso(isoDate: string, days: number): string | null {
   const parsed = parseIsoDateUtc(isoDate)
   if (!parsed) return null
-  return new Date(parsed.getTime() + days * DAY_MS).toISOString().slice(0, 10)
+  return formatIsoDateUtc(parsed.getTime() + days * DAY_MS)
 }
 
 export function addWeeks(start: string, weeks: number): string {
   return addDaysIso(start, weeks * 7) ?? start
+}
+
+/** Normalize any valid calendar date to the Monday of its week; null when invalid or outside years 0001-9999. */
+export function toMondayIso(value: string): string | null {
+  const parsed = parseIsoDateUtc(value)
+  return parsed ? formatIsoDateUtc(mondayUtcMs(parsed)) : null
+}
+
+/** Normalize a date to a Monday whose `weeks`-long exclusive end also fits in 4-digit ISO years. */
+export function toWindowMondayIso(value: string, weeks = 8): string | null {
+  if (!Number.isInteger(weeks) || weeks <= 0) return null
+  const monday = toMondayIso(value)
+  if (!monday) return null
+  return addDaysIso(monday, weeks * 7) ? monday : null
+}
+
+/** True when `week` falls inside the `weeks`-long window beginning at `start`. */
+export function isWeekInWindow(
+  start: string,
+  week: string,
+  weeks = 8,
+): boolean {
+  if (!Number.isInteger(weeks) || weeks <= 0) return false
+  const startDate = parseIsoDateUtc(start)
+  const weekDate = parseIsoDateUtc(week)
+  if (!startDate || !weekDate) return false
+  const endMs = startDate.getTime() + weeks * WEEK_MS
+  if (!formatIsoDateUtc(endMs)) return false
+  const weekMs = weekDate.getTime()
+  return weekMs >= startDate.getTime() && weekMs < endMs
 }
 
 export function weekRange(start: string): DateRange {
@@ -79,7 +128,13 @@ export function isMondayIso(iso: string): boolean {
 
 export function weekdaysIso(mondayIso: string): string[] {
   if (!parseIsoDateUtc(mondayIso)) return []
-  return Array.from({ length: 5 }, (_, index) => addDaysIso(mondayIso, index)!)
+  const days: string[] = []
+  for (let index = 0; index < 5; index += 1) {
+    const day = addDaysIso(mondayIso, index)
+    if (!day) return []
+    days.push(day)
+  }
+  return days
 }
 
 export function areConsecutiveWeeks(sortedWeeks: string[]): boolean {

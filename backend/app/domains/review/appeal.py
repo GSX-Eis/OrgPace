@@ -1,16 +1,19 @@
 from uuid import UUID
 
 from fastapi import HTTPException
+from sqlalchemy import case
 from sqlmodel import Session, col, select
 
 from app.authz.deps import OrgAdminRequired
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
 from app.domains.base import utc_now
+from app.domains.capability.models import CapabilityDefinition
 from app.domains.change_request import employee
 from app.domains.change_request.models import (
     ChangeItem,
     ChangeItemEvidence,
+    ChangeOp,
     ProfileChangeRequest,
     RequestOrigin,
     RequestStatus,
@@ -18,6 +21,8 @@ from app.domains.change_request.models import (
 )
 from app.domains.inbox.models import InboxKind
 from app.domains.inbox.service import notify
+from app.domains.org.models import Employee
+from app.domains.profile.models import ProfileClaim
 from app.domains.review.appeal_schemas import (
     AppealPublic,
     AppealResolution,
@@ -34,7 +39,11 @@ class AppealDisabled(HTTPException):
 
 class SelfAppealResolutionForbidden(HTTPException):
     def __init__(self) -> None:
-        super().__init__(403, "不能处理自己提出的申诉，请由另一位企业管理员处理")
+        super().__init__(
+            403,
+            "不能处理自己提出的申诉，请由另一位企业管理员处理",
+            headers={"X-Error-Code": "self_approval_forbidden"},
+        )
 
 
 def check_resolution_permission(
@@ -57,6 +66,72 @@ def _audit(session: Session, principal: Principal, row: ReviewAppeal) -> None:
         target_id=str(row.id),
         details={"request_id": str(row.request_id), "item_id": str(row.item_id)},
     )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def with_names(
+    session: Session, principal: Principal, items: list[AppealPublic]
+) -> list[AppealPublic]:
+    """Attach display names so the admin queue needs no per-row lookups."""
+    if not items:
+        return []
+    org = principal.org_id
+    rows = {
+        row[0]: row
+        for row in session.exec(
+            select(
+                ReviewAppeal.id,
+                Employee.display_name,
+                CapabilityDefinition.name,
+                ChangeItem,
+            ).where(
+                ReviewAppeal.org_id == org,
+                col(ReviewAppeal.id).in_([i.id for i in items]),
+                Employee.org_id == org,
+                Employee.id == ReviewAppeal.employee_id,
+                ChangeItem.org_id == org,
+                ChangeItem.id == ReviewAppeal.item_id,
+                CapabilityDefinition.org_id == org,
+                CapabilityDefinition.id == ChangeItem.capability_definition_id,
+            )
+        ).all()
+    }
+    before = {
+        claim.id: claim
+        for claim in session.exec(
+            select(ProfileClaim).where(
+                ProfileClaim.org_id == org,
+                col(ProfileClaim.id).in_(
+                    {
+                        r[3].target_claim_id
+                        for r in rows.values()
+                        if r[3].target_claim_id
+                    }
+                ),
+            )
+        ).all()
+    }
+    for item in items:
+        if item.id not in rows:
+            continue
+        _, item.employee_name, item.capability_name, changed = rows[item.id]
+        old = before.get(changed.target_claim_id) if changed.target_claim_id else None
+        new = changed.after or {}
+        item.before_level = old.level if old else None
+        item.before_statement = old.statement if old else None
+        if changed.op == ChangeOp.ATTACH_EVIDENCE:  # judgment itself is unchanged
+            item.after_level, item.after_statement = (
+                item.before_level,
+                item.before_statement,
+            )
+        else:
+            item.after_level = _text(new.get("level"))
+            item.after_statement = _text(new.get("statement"))
+        item.employee_feedback = changed.objection
+    return items
 
 
 def appeal_decision(
@@ -101,11 +176,39 @@ def read_appeal(
         in (decision.reviewer_user_id, decision.acting_for_user_id)
     ):
         raise employee.EmployeeRecordNotFound()
-    return AppealPublic.model_validate(row)
+    return with_names(session, principal, [AppealPublic.model_validate(row)])[0]
+
+
+def list_my_appeals(principal: Principal, session: Session) -> list[AppealPublic]:
+    if principal.employee_id is None:
+        return []
+    rows = [
+        AppealPublic.model_validate(row)
+        for row in session.exec(
+            select(ReviewAppeal)
+            .where(
+                ReviewAppeal.org_id == principal.org_id,
+                ReviewAppeal.employee_id == principal.employee_id,
+            )
+            .order_by(
+                case((col(ReviewAppeal.status) == AppealStatus.OPEN, 0), else_=1),
+                col(ReviewAppeal.created_at).desc(),
+                col(ReviewAppeal.id).desc(),
+            )
+        ).all()
+    ]
+    return with_names(session, principal, rows)
 
 
 def list_disputes(
     principal: Principal, session: Session, *, employee_id: UUID | None = None
+) -> list[AppealPublic]:
+    rows = _open_disputes(principal, session, employee_id)
+    return with_names(session, principal, rows)
+
+
+def _open_disputes(
+    principal: Principal, session: Session, employee_id: UUID | None
 ) -> list[AppealPublic]:
     if not principal.is_org_admin:
         raise OrgAdminRequired()
@@ -225,6 +328,6 @@ def resolve_appeal(
     )
     session.flush()
     return AppealResolution(
-        appeal=AppealPublic.model_validate(row),
+        appeal=with_names(session, principal, [AppealPublic.model_validate(row)])[0],
         draft_request_id=draft.id if draft else None,
     )

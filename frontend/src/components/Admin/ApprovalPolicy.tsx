@@ -1,8 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useState } from "react"
+import { useCallback } from "react"
 import { useTranslation } from "react-i18next"
 import { ApprovalPolicyService, type PolicyInput } from "@/client"
 import { ChangeHistory } from "@/components/Admin/ChangeHistory"
+import {
+  EnterprisePolicyWriteGate,
+  type PolicyDiffRow,
+  usePolicyGate,
+} from "@/components/Admin/EnterprisePolicyWriteGate"
 import { localeRecord } from "@/components/Admin/labels"
 import { RulesLayout } from "@/components/Admin/RulesLayout"
 import { DraftField } from "@/components/AdminAssistant/DraftField"
@@ -36,11 +41,12 @@ const fieldLabels: Record<string, string> = localeRecord(
 export function ApprovalPolicy({ orgId }: { orgId: string }) {
   const { t } = useTranslation()
   const client = useQueryClient()
-  const [changes, setChanges] = useState<PolicyInput | null>(null)
+  const gate = usePolicyGate<PolicyInput>(orgId)
+  const { changes, setChanges: updateChanges } = gate
   const suggestion = usePageDraft(
     orgId,
     "update_approval_policy",
-    useCallback(() => setChanges(null), []),
+    useCallback(() => updateChanges(null), [updateChanges]),
   )
   const policy = useQuery({
     queryKey: ["approval-policy", orgId],
@@ -60,7 +66,8 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
     onSuccess: ({ data }) => {
       client.setQueryData(["approval-policy", orgId], data)
       client.invalidateQueries({ queryKey: ["handover", orgId] })
-      setChanges(null)
+      client.invalidateQueries({ queryKey: ["audit", orgId] })
+      updateChanges(null)
     },
   })
   if (policy.isPending) return <ProfileLoading />
@@ -72,15 +79,67 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
       published.category_overrides?.[category] !== undefined ||
       published.no_approval_category_overrides?.[category] === true,
   ).length
-  const categoryValue = (category: string) => {
-    const noApprovalOverride =
-      current.no_approval_category_overrides?.[category]
-    const managerOverride = current.category_overrides?.[category]
-    if (noApprovalOverride === true) return "no_approval"
+  const categoryMode = (src: PolicyInput, category: string) => {
+    if (src.no_approval_category_overrides?.[category] === true)
+      return "no_approval"
+    const managerOverride = src.category_overrides?.[category]
     if (managerOverride !== undefined)
       return managerOverride ? "required" : "optional"
     return "inherit"
   }
+  const categoryValue = (category: string) => categoryMode(current, category)
+  const modeLabel = (mode: string) =>
+    t(
+      mode === "no_approval"
+        ? "admin.approvalPolicy.selectNoApproval"
+        : mode === "required"
+          ? "admin.approvalPolicy.selectRequired"
+          : mode === "optional"
+            ? "admin.approvalPolicy.selectOptional"
+            : "admin.approvalPolicy.selectInherit",
+    )
+  const diffCategories = Array.from(
+    new Set([
+      ...policy.data.categories,
+      ...Object.keys(published.category_overrides ?? {}),
+      ...Object.keys(published.no_approval_category_overrides ?? {}),
+      ...Object.keys(current.category_overrides ?? {}),
+      ...Object.keys(current.no_approval_category_overrides ?? {}),
+    ]),
+  )
+  const policyRows: PolicyDiffRow[] = changes
+    ? [
+        [
+          fieldLabels.require_manager,
+          t(
+            published.require_manager
+              ? "admin.approvalPolicy.requiredYes"
+              : "admin.approvalPolicy.requiredNo",
+          ),
+          t(
+            current.require_manager
+              ? "admin.approvalPolicy.requiredYes"
+              : "admin.approvalPolicy.requiredNo",
+          ),
+        ],
+        [
+          fieldLabels.owner_review_days,
+          t("admin.approvalPolicy.summary.daysCount", {
+            days: published.owner_review_days,
+          }),
+          t("admin.approvalPolicy.summary.daysCount", {
+            days: current.owner_review_days,
+          }),
+        ],
+        ...diffCategories.map(
+          (cat): PolicyDiffRow => [
+            cat,
+            modeLabel(categoryMode(published, cat)),
+            modeLabel(categoryMode(current, cat)),
+          ],
+        ),
+      ]
+    : []
   return (
     <RulesLayout
       summary={[
@@ -198,7 +257,7 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
         className="space-y-3"
         onSubmit={(event) => {
           event.preventDefault()
-          if (suggestion.blocked) return
+          if (suggestion.blocked || !gate.canSubmit) return
           save.mutate({
             require_manager: current.require_manager,
             category_overrides: current.category_overrides,
@@ -228,7 +287,7 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
                   type="checkbox"
                   checked={current.require_manager}
                   onChange={(event) =>
-                    setChanges({
+                    updateChanges({
                       ...current,
                       require_manager: event.target.checked,
                     })
@@ -259,7 +318,7 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
                   required
                   value={current.owner_review_days}
                   onChange={(event) =>
-                    setChanges({
+                    updateChanges({
                       ...current,
                       owner_review_days: Number(event.target.value),
                     })
@@ -325,7 +384,7 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
                           overrides[category] = value === "required"
                           delete noApprovalOverrides[category]
                         }
-                        setChanges({
+                        updateChanges({
                           ...current,
                           category_overrides: overrides,
                           no_approval_category_overrides: noApprovalOverrides,
@@ -360,10 +419,15 @@ export function ApprovalPolicy({ orgId }: { orgId: string }) {
             </DraftField>
           </SectionCard>
           <SetupError error={save.error} />
+          <EnterprisePolicyWriteGate
+            gate={gate}
+            rows={policyRows}
+            disabled={save.isPending || suggestion.blocked}
+          />
           <Button
             size="sm"
             type="submit"
-            disabled={suggestion.blocked || !changes}
+            disabled={suggestion.blocked || !gate.canSubmit}
           >
             {save.isPending
               ? t("admin.common.saving")

@@ -1,4 +1,6 @@
 import { equal } from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import path from "node:path"
 import { test } from "node:test"
 import i18n from "@/i18n"
 import {
@@ -80,4 +82,43 @@ test("previewHistoryLabel switches with active i18n locale", async () => {
   } finally {
     await i18n.changeLanguage(previous)
   }
+})
+
+test("BotMessage renders retired fallback without throwing for legacy feasibility_card and project_draft_card", () => {
+  const frontendDir = path.resolve(import.meta.dirname, "../../..")
+  const script = `
+    import { mock } from "bun:test"
+    import { equal } from "node:assert/strict"
+    import { createElement } from "react"
+    import { renderToStaticMarkup } from "react-dom/server"
+
+    const i18n = (await import("./src/i18n/index.ts")).default
+    await i18n.changeLanguage("en")
+    mock.module("react-i18next", () => ({
+      useTranslation: () => ({ t: (k) => i18n.t(k) }),
+    }))
+    mock.module("@tanstack/react-router", () => ({
+      Link: ({ children }) => createElement("a", null, children),
+    }))
+
+    const { BotMessage } = await import("./src/components/Bot/BotMessage.tsx")
+    for (const type of ["feasibility_card", "project_draft_card"]) {
+      const html = renderToStaticMarkup(
+        createElement(BotMessage, {
+          message: { type },
+          disabled: false,
+          onAction: () => {},
+        }),
+      )
+      equal(
+        html.replaceAll("&amp;", "&").includes(i18n.t("bot.legacyCardRetired")),
+        true,
+      )
+    }
+  `
+  const result = spawnSync(process.execPath, ["-e", script], {
+    cwd: frontendDir,
+    encoding: "utf8",
+  })
+  equal(result.status, 0, result.stderr || result.stdout)
 })

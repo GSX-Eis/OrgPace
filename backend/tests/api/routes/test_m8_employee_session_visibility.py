@@ -23,10 +23,14 @@ from app.domains.org.models import (
 from app.domains.org.paths import department_paths
 from app.domains.org.roster import single
 from app.models import User
-from tests.api.routes.test_m8_session_scope import HIDDEN, _headers
+from tests.api.routes.test_m8_session_scope import (
+    HIDDEN,
+    _headers,
+)
+from tests.api.routes.test_m8_session_scope import (
+    coordination as coordination,  # noqa: F401
+)
 from tests.domains.test_im_gateway import principal
-
-pytest_plugins = ("tests.api.routes.test_m8_coordination_tools",)
 
 
 @pytest.fixture
@@ -90,8 +94,11 @@ def test_employee_visibility_loss_clears_history_and_model_context(
                 (
                     "coordination",
                     {
-                        "function": "inspect_capacity",
-                        "arguments": {"demand_id": str(demand.id)},
+                        "function": "inspect_people",
+                        "arguments": {
+                            "window_start": demand.start.isoformat(),
+                            "window_end": demand.end.isoformat(),
+                        },
                     },
                 ),
             ):
@@ -198,7 +205,7 @@ def test_employee_visibility_loss_clears_history_and_model_context(
     assert not can_view_employee(current, target)
     headers = _headers(db, p.org_id, people["E05"].id)
     assert (
-        client.get(f"{base}/employees/{target.id}", headers=headers).status_code == 404
+        client.get(f"{base}/employees/{target.id}", headers=headers).status_code == 403
     )
     assert store.get_session(db, current, row.id).id == row.id
     assert core.tools.call(

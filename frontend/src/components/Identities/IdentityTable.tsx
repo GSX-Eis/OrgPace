@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   ExternalIdentitiesService,
@@ -26,6 +26,15 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatDate } from "@/i18n/format"
 import { EmployeePicker } from "./EmployeePicker"
 import { UnlinkDialog } from "./UnlinkDialog"
+
+export function resolveIdentitySource(
+  selectedSource: string,
+  rows: ReadonlyArray<Pick<ExternalIdentityPublic, "source">>,
+  loaded: boolean,
+): string {
+  if (!loaded || !selectedSource) return selectedSource
+  return rows.some((row) => row.source === selectedSource) ? selectedSource : ""
+}
 
 export function IdentityTable({
   orgId,
@@ -97,19 +106,35 @@ export function IdentityTable({
     },
   })
   const rows = identities.data ?? []
+  const effectiveSource = employeeId
+    ? source
+    : resolveIdentitySource(source, rows, identities.isSuccess)
+  useEffect(() => {
+    if (!employeeId && effectiveSource !== source) {
+      setSource("")
+    }
+  }, [employeeId, effectiveSource, source])
   const unlinked = rows.filter((row) => !row.employee)
   const linked = rows.filter(
     (row) => row.employee && (!employeeId || row.employee.id === employeeId),
   )
   const page = useQuery({
-    queryKey: ["identities", orgId, status, source, q, skip, employeeId],
+    queryKey: [
+      "identities",
+      orgId,
+      status,
+      effectiveSource,
+      q,
+      skip,
+      employeeId,
+    ],
     queryFn: async () =>
       (
         await ExternalIdentitiesService.identitiesGetIdentities({
           path: { org_id: orgId },
           query: {
             status,
-            source: source || undefined,
+            source: effectiveSource || undefined,
             q,
             skip,
             limit: 50,
@@ -271,7 +296,7 @@ export function IdentityTable({
           <select
             aria-label={t("sources.identities.table.sourceFilterAriaLabel")}
             className="h-9 rounded-md border bg-background px-3 text-sm"
-            value={source}
+            value={effectiveSource}
             disabled={actionPending}
             onChange={(e) => {
               setSource(e.target.value)

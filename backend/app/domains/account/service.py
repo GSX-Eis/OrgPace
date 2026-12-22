@@ -27,7 +27,7 @@ from app.domains.account.schemas import (
 )
 from app.domains.audit.models import AuditEvent
 from app.domains.audit.service import record_audit
-from app.domains.base import utc_now
+from app.domains.base import sync_setup_completion, utc_now
 from app.domains.org.models import (
     Department,
     Employee,
@@ -381,6 +381,7 @@ def issue_accounts(
             ]
         )
     session.flush()
+    sync_setup_completion(session, p.org_id, p.user_id)
     return org, rows
 
 

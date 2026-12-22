@@ -2,7 +2,7 @@
   "pageTitle": "Inbox - OrgPace",
   "heading": "Inbox",
   "kinds": {
-    "capacity": "Collaboration & Workload",
+    "capacity": "Workload",
     "profile_edited": "Profile updated",
     "initial_review": "Initial profile confirmation",
     "question": "Question",
@@ -14,11 +14,11 @@
     "decided": "Profile review outcome"
   },
   "capacityLinks": {
-    "openPlans": "Open plans",
-    "openBorrows": "Open borrow requests",
     "viewReviews": "View pending reviews",
     "viewDetails": "View details",
-    "openAdminAssistant": "Open Admin Assistant"
+    "viewDispatchAudit": "View record",
+    "openAdminAssistant": "Open Admin Assistant",
+    "rescheduleInAssistant": "Reschedule in Assistant"
   },
   "question": {
     "answered": "Answered and saved as restricted self-report evidence",
@@ -83,32 +83,23 @@
     "reasonLabel": "Request reason: ",
     "managerReason": "Manager reason: "
   },
-  "extensionDetail": {
-    "reviewer": "Reviewer: {{name}}",
-    "time": "Time: {{time}}",
-    "capabilityLabel": "Capability: ",
-    "changeLabel": "Change: ",
-    "changeApproved": "Previous due {{before}} → New due {{after}}",
-    "changeRequested": "Previous due {{before}} → Requested {{after}}",
-    "reasonLabel": "Request reason: ",
-    "managerReason": "Manager reason: "
-  },
   "approvalDetail": {
     "summaryOnly": "Only the notification summary is visible under your current permissions",
     "reviewAction": "View & review",
-    "viewDetails": "View details"
+    "viewDetails": "View details",
+    "openDrawer": "Review here",
+    "openWorkbench": "Open approval workbench"
   },
   "toolbar": {
-    "markFilteredTitle": "Mark all unread messages matching current filters as read",
-    "markAllTitle": "Mark all unread messages in inbox as read",
-    "markFiltered": "Mark filtered as read",
-    "markAll": "Mark all as read",
+    "markNoticesTitle": "Marks read-only notices as read; approvals and items awaiting your confirmation stay pending",
+    "markNotices": "Mark notices read",
     "statusSummary": "{{unread}} unread · {{pending}} to-do"
   },
   "list": {
     "ariaLabel": "Messages",
     "viewLegend": "Inbox view",
-    "pendingTab": "To-do",
+    "pendingTab": "Approvals / my confirmation",
+    "noticeTab": "Notices",
     "allTab": "All",
     "filterButton": "Filter",
     "unreadOnly": "Unread only",
@@ -125,5 +116,59 @@
     "backToList": "Back to messages",
     "ariaLabel": "Message details",
     "markRead": "Mark as read"
+  },
+  "collabInvitation": {
+    "managerHeading": "Manager approval · \"{{goal}}\"",
+    "inviteHeading": "{{proposer}} invited you to \"{{goal}}\"",
+    "proposerLabel": "Proposed by: {{name}}",
+    "statusPending": "Pending approval",
+    "statusPendingSelf": "Awaiting your confirmation",
+    "statusPendingNeutral": "Pending",
+    "statusApproved": "Approved",
+    "statusRejected": "Declined",
+    "statusSuperseded": "Superseded",
+    "statusFailed": "Unavailable",
+    "stageIndexed": "Stage {{index}} · {{title}}",
+    "stageGoal": "Stage goal: {{goal}}",
+    "stageWindow": "Stage window: {{range}}",
+    "rescheduleWindow": "Rescheduled: {{prev}} → {{next}}",
+    "emptyDetailsHint": "No work or schedule details to display; decision actions are disabled.",
+    "subjectPerson": "Employee: {{name}}",
+    "weeklyEffort": "{{days}}d / wk ({{percent}}%)",
+    "mentor": "Mentor: {{name}}",
+    "mentorWithDays": "Mentor: {{name}} ({{days}}d / wk)",
+    "mentee": "Mentee: {{name}}",
+    "workloadUnknownHint": "Your current workload is unknown. Optionally enter your current percentage below when accepting:",
+    "selfWorkloadLabel": "Current workload",
+    "selfWorkloadPlaceholder": "e.g. 40",
+    "workloadCompare": "Current: {{currentDays}}d / wk ({{currentPercent}}%) → After: {{afterDays}}d / wk ({{afterPercent}}%)",
+    "overloadedBadge": "Over 100%",
+    "sprintBadge": "Elastic quota",
+    "myDecisionLabel": "My decision: {{decision}}",
+    "decisionApproved": "Approved",
+    "decisionRejected": "Declined",
+    "myRejectionReason": "My reason: {{reason}}",
+    "approveBtn": "Approve",
+    "adjustBtn": "Request time change",
+    "rejectBtn": "Decline",
+    "adjustStartLabel": "Suggested start",
+    "adjustEndLabel": "Suggested end",
+    "adjustPlaceholder": "Explain which dates don't work and how to adjust",
+    "adjustSubmitBtn": "Send time adjustment request",
+    "adjustCommentRequired": "Please explain what adjustment you need",
+    "rejectPrivacyNote": "Privacy note: your reason is visible only to you and will never be added to your profile or used for evaluation; the proposer only sees that a replacement is needed.",
+    "rejectPrivacyNoteManager": "Privacy note: manager decline notes are visible to the plan and proposal stakeholders and will never be added to any employee profile or used for evaluation.",
+    "rejectPrivacyNoteGroupManager": "Privacy note: when all confirmations are required, your decline reason is visible only to you and will never be added to your profile or used for evaluation; others only see that the proposal was not reached.",
+    "rejectPlaceholder": "Enter your reason for declining (required; cannot submit when empty)",
+    "rejectSubmitBtn": "Confirm decline",
+    "invalidPercent": "Enter a percentage between 0 and 100",
+    "approveSuccess": "Invitation approved",
+    "rejectSuccess": "Invitation declined",
+    "adjustSuccess": "Time adjustment request sent"
+  },
+  "track": {
+    "approval": "Awaiting approval",
+    "self_consent": "Awaiting my confirmation",
+    "collab": "Collaboration pending"
   }
 }

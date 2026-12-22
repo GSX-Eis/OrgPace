@@ -28,6 +28,7 @@ def principal(db: Session, demo: tuple, role: str = "admin") -> Principal:
             User.email
             == {
                 "admin": "admin@demo.example.com",
+                "manager": "manager.platform@demo.example.com",
                 "employee": "employee.platform@demo.example.com",
             }[role]
         )
@@ -58,10 +59,6 @@ def test_web_parity(
         args = {"department_id": str(employees["E02"].department_id)}
     if name == "get_appeal":
         args = {"appeal_id": str(uuid4())}
-    if name == "get_project":
-        args = {"project_id": str(uuid4())}
-    if name == "get_demand":
-        args = {"demand_id": str(uuid4())}
     if name == "test_im_connection":
         args = {"platform": "feishu"}
     result = call(db, principal(db, shared_demo), name, args)
@@ -76,11 +73,6 @@ def test_web_parity(
         )
         if response.status_code == 404:
             error = "找不到该记录"
-            if (
-                name in ("list_projects", "get_project", "list_demands", "get_demand")
-                and response.json()["detail"] == "规划与负荷功能未开启"
-            ):
-                error = "规划与负荷功能未开启，如需使用请先在负荷与需求规则中开启"
             assert result == {"data": {"error": error}}
             return
         assert response.status_code == 200, response.text
@@ -89,11 +81,13 @@ def test_web_parity(
         expected.append(
             client.get("/api/v1/capability-templates", headers=auth["admin"]).json()
         )
+    if name in ("inspect_jira_capability_config", "inspect_jira_org_structure"):
+        assert result["data"]["connected"] is False
+        assert "update_jira_connection" in result["data"]["message"]
+        return
     web = expected[0]
     if name == "get_progress":
         web = {"sync_runs": expected[0], "drafting": expected[1]}
-    if name == "list_projects":
-        web = {"data": web, "count": len(web)}
     if name == "get_employee_profile":
         for item in web["items"]:
             for ref in (item["claim"] or {}).get("evidence", []):
@@ -157,45 +151,6 @@ def test_table_limit() -> None:
     assert card and len(card.rows) == 20 and card.total == 123
     assert card.columns == ["名称"] and card.page == "/employees"
     assert r._table(r.FUNCTIONS["list_roles"], []).total == 0
-
-
-def test_demand_table_columns() -> None:
-    row = {
-        "events": [{"kind": "submitted"}],
-        "proposal": None,
-        "project": None,
-        "basis_url": None,
-        "created_at": "2026-11-01T00:00:00Z",
-        "status": "submitted",
-        "window_end": "2026-12-31",
-        "window_start": "2026-12-01",
-        "allocation_percent": 50,
-        "headcount": 2,
-        "capability_name": "接口开发",
-        "can_reply": True,
-        "id": str(uuid4()),
-    }
-    columns = [
-        "id",
-        "can_reply",
-        "capability_name",
-        "headcount",
-        "allocation_percent",
-        "window_start",
-        "window_end",
-        "status",
-        "created_at",
-    ]
-    function = r.FUNCTIONS["list_demands"]
-    card = r._table(function, {"data": [row] * 25, "count": 40})
-    assert card is not None
-    assert card.columns == columns
-    assert card.rows == [[row[column] for column in columns]] * 20
-    assert card.total == 40 and card.page == "/capacity"
-
-    empty = r._table(function, {"data": [], "count": 0})
-    assert empty is not None
-    assert empty.columns == empty.rows == []
 
 
 def test_capability_template_discovery(db: Session, shared_demo: tuple) -> None:
@@ -422,6 +377,24 @@ def test_secret_and_title_canaries(
         return ImConnectionTest(ok=True, message="连接成功")
 
     monkeypatch.setattr(r.im, "test_connection", im_ok)
+    import httpx
+
+    from app.connectors.jira.client import CloudJiraClient
+    from app.domains.source.schemas import JiraConfig
+
+    monkeypatch.setattr(
+        r.sources,
+        "jira_client_for",
+        lambda conn: CloudJiraClient(
+            JiraConfig.model_validate(conn.config),
+            secret,
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _req: httpx.Response(401, text=f"upstream {secret}")
+                )
+            ),
+        ),
+    )
     for name in r.FUNCTIONS:
         args = (
             {"employee_id": str(claim.subject_employee_id)}
@@ -562,3 +535,185 @@ def test_template_prompt_keeps_selection_in_assistant(
     assert "list_capability_templates 列出模板让管理员选择" in prompt
     assert "再起草 apply_capability_template 确认卡" in prompt
     assert "词典页面没有模板选择器" in prompt
+    assert "起草能力词典确认卡" in prompt
+    assert "不夹带用户未要求的扩展字段改动" in prompt
+    assert "不在正文中大段复述卡片已展示的能力清单" in prompt
+    assert "inspect_jira_capability_config" in prompt
+    assert "inspect_jira_org_structure" in prompt
+    assert "missing_email_members" in prompt
+
+
+@pytest.mark.parametrize(
+    "name,page",
+    [
+        ("get_capacity_settings", "/admin/rules?tab=capacity"),
+        ("update_capacity_settings", "/admin/rules?tab=capacity"),
+        ("get_collab_settings", "/admin/rules?tab=capacity"),
+        ("update_collab_settings", "/admin/rules?tab=capacity"),
+        ("get_org_timezone", "/admin/rules?tab=reminders"),
+        ("update_org_timezone", "/admin/rules?tab=reminders"),
+    ],
+)
+def test_capacity_collab_timezone_boundaries_and_pages(
+    db: Session, demo: tuple, client: TestClient, name: str, page: str
+) -> None:
+    from app.authz.policies import OrgAdminRequired
+    from app.domains.admin_assistant import change_set as c
+    from app.domains.admin_assistant import store
+    from app.domains.admin_assistant.schemas import ProposeChanges
+    from app.domains.capacity.schemas import CapacitySettingsInput
+    from app.domains.capacity.settings import save_settings as save_cap
+    from app.domains.collab.policy import ApprovalMode, VisibilityMode
+    from app.domains.collab.settings import CollabSettingsInput, save_collab_settings
+    from app.domains.org.schemas import OrganizationTimezone
+    from app.domains.org.timezone import save_timezone
+
+    entry = r.FUNCTIONS[name]
+    assert entry.page == page
+
+    admin_p = principal(db, demo)
+    save_cap(
+        admin_p,
+        db,
+        CapacitySettingsInput(enabled=True, default_allocation_cap_percent=88),
+    )
+    save_collab_settings(
+        admin_p,
+        db,
+        CollabSettingsInput(
+            visibility_mode=VisibilityMode.OPEN,
+            approval_mode=ApprovalMode.DIRECT_CONSENT,
+        ),
+    )
+    save_timezone(db, admin_p, OrganizationTimezone(timezone="Asia/Tokyo"))
+
+    foreign = db.exec(
+        select(Organization).where(Organization.id != admin_p.org_id)
+    ).first()
+    assert foreign is not None
+    foreign_admin = replace(admin_p, org_id=foreign.id)
+
+    if entry.kind == "read":
+        # C1: employee and dept_manager are denied on read tools.
+        for role in ("employee", "manager"):
+            read_res = call(db, principal(db, demo, role), name)
+            assert read_res == {"data": {"error": "需要企业管理员权限"}}
+        # C1: cross-tenant HTTP and principal isolation on read tools.
+        _, path = entry.endpoints[0]
+        assert client.get(demo[0] + path, headers=demo[2]["foreign"]).status_code == 404
+        foreign_data = call(db, foreign_admin, name)["data"]
+        if name == "get_capacity_settings":
+            assert foreign_data == {
+                "enabled": False,
+                "default_allocation_cap_percent": 70,
+            }
+        elif name == "get_collab_settings":
+            assert foreign_data == {
+                "enabled": False,
+                "visibility_mode": "department_scoped",
+                "approval_mode": "manager_routed",
+            }
+        else:
+            assert foreign_data == {"timezone": "Asia/Shanghai"}
+    else:
+        sid = store.create_session(db, admin_p).id
+        sample_args = {
+            "update_capacity_settings": {
+                "enabled": False,
+                "default_allocation_cap_percent": 60,
+            },
+            "update_collab_settings": {
+                "visibility_mode": "department_scoped",
+                "approval_mode": "manager_routed",
+            },
+            "update_org_timezone": {"timezone": "Europe/Berlin"},
+        }[name]
+        demo_cs = c.propose(
+            db,
+            admin_p,
+            sid,
+            ProposeChanges.model_validate(
+                {"items": [{"function": name, "args": sample_args}]}
+            ),
+        )
+        db.commit()
+        validated_args = entry.input_model.model_validate(sample_args)
+        cs_url = f"{demo[0]}/admin-assistant/change-sets/{demo_cs.id}"
+
+        # C1: employee and dept_manager cannot read, create session, propose, get/apply/discard/undo, or call handler.
+        for role in ("employee", "manager"):
+            role_p = principal(db, demo, role)
+            assert "error" in call(db, role_p, name)["data"]
+            with pytest.raises(Exception) as sess_exc:
+                store.create_session(db, role_p)
+            assert getattr(sess_exc.value, "status_code", None) in (403, 404)
+            with pytest.raises(Exception) as prop_exc:
+                c.propose(
+                    db,
+                    role_p,
+                    sid,
+                    ProposeChanges.model_validate(
+                        {"items": [{"function": name, "args": sample_args}]}
+                    ),
+                )
+            assert getattr(prop_exc.value, "status_code", None) in (403, 404)
+            for op in (
+                lambda rp=role_p: c.get(db, rp, demo_cs.id),
+                lambda rp=role_p: c.apply(db, rp, demo_cs.id, demo_cs.revision),
+                lambda rp=role_p: c.discard(db, rp, demo_cs.id),
+                lambda rp=role_p: c.undo(db, rp, demo_cs.id),
+            ):
+                with pytest.raises(c.ChangeSetError) as cs_exc:
+                    op()
+                assert cs_exc.value.status_code == 404
+            assert (
+                client.post(
+                    f"{cs_url}/apply",
+                    headers=demo[2][role],
+                    json={"revision": demo_cs.revision},
+                ).status_code
+                == 404
+            )
+            with pytest.raises(OrgAdminRequired):
+                entry.handler(db, role_p, validated_args)
+
+        # C1: cross-tenant org_admin cannot propose on demo session or get/apply/discard/undo demo changeset.
+        with pytest.raises(Exception) as foreign_prop_exc:
+            c.propose(
+                db,
+                foreign_admin,
+                sid,
+                ProposeChanges.model_validate(
+                    {"items": [{"function": name, "args": sample_args}]}
+                ),
+            )
+        assert getattr(foreign_prop_exc.value, "status_code", None) == 404
+        for op in (
+            lambda: c.get(db, foreign_admin, demo_cs.id),
+            lambda: c.apply(db, foreign_admin, demo_cs.id, demo_cs.revision),
+            lambda: c.discard(db, foreign_admin, demo_cs.id),
+            lambda: c.undo(db, foreign_admin, demo_cs.id),
+        ):
+            with pytest.raises(c.ChangeSetError) as exc_info:
+                op()
+            assert exc_info.value.status_code == 404
+        assert (
+            client.post(
+                f"{cs_url}/apply",
+                headers=demo[2]["foreign"],
+                json={"revision": demo_cs.revision},
+            ).status_code
+            == 404
+        )
+
+    # All three settings on demo org remain untouched after rejected calls.
+    assert call(db, admin_p, "get_org_timezone")["data"] == {"timezone": "Asia/Tokyo"}
+    assert call(db, admin_p, "get_capacity_settings")["data"] == {
+        "enabled": True,
+        "default_allocation_cap_percent": 88,
+    }
+    assert call(db, admin_p, "get_collab_settings")["data"] == {
+        "enabled": True,
+        "visibility_mode": "open",
+        "approval_mode": "direct_consent",
+    }

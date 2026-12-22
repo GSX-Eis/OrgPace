@@ -13,7 +13,7 @@ async function openE02(page: Page, email: string) {
   await logInUser(page, email, password)
   if (email === "employee.platform@demo.example.com") {
     await expect(page).toHaveURL("/assistant")
-    await page.getByRole("link", { name: "组织", exact: true }).click()
+    await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   }
   if (email !== "employee.platform@demo.example.com") {
     await page.goto("/employees")
@@ -127,7 +127,7 @@ test("administrator reads capability, Jira evidence and earlier published snapsh
   await expect(detail).toBeVisible()
   await expect(detail.getByRole("button", viewVersions)).toHaveCount(0)
   await detail.getByRole("button", { name: "关闭", exact: true }).click()
-  await page.getByRole("tab", { name: "能力画像" }).click()
+  await page.getByRole("tab", { name: "能力画像", exact: true }).click()
   await expect(api.getByText("已确认", { exact: true })).toBeVisible()
 })
 
@@ -145,7 +145,7 @@ for (const [role, email, restricted] of [
       })
       await expect(api).toContainText("能独立完成复杂任务")
       await expect(api).toContainText("已确认")
-      for (const name of ["证据与历史", "档案与账号"])
+      for (const name of ["证据与历史", "能力画像与账号"])
         await expect(page.getByRole("tab", { name, exact: true })).toHaveCount(
           0,
         )
@@ -181,7 +181,7 @@ for (const [role, email, restricted] of [
         await expect(
           page
             .getByRole("navigation", { name: "空间导航" })
-            .getByRole("link", { name: "我的团队", exact: true }),
+            .getByRole("link", { name: "员工", exact: true }),
         ).toHaveCount(0)
       }
       await page.screenshot({
@@ -225,7 +225,7 @@ test("profile recovers from errors", async ({ page }) => {
   )
   await logInUser(page, "employee.platform@demo.example.com", password)
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await expect(page.getByRole("alert")).toBeVisible()
   await page.unroute("**/employees/*/profile")
   await page.getByRole("button", { name: "重试" }).click()
@@ -281,7 +281,7 @@ for (const [email, title] of [
     if (email !== "employee.platform@demo.example.com") {
       await expect(
         draft.getByRole("button", {
-          name: /^(修改|填写|提异议|直接提交|添加能力|移除此项)$/,
+          name: /^(修改|填写|补充反馈|直接提交|添加能力|移除此项)$/,
         }),
       ).toHaveCount(0)
     }
@@ -325,14 +325,18 @@ for (const [email, title] of [
 
 test("another employee cannot read the initial draft", async ({ page }) => {
   await openE02(page, "employee.platform@demo.example.com")
+  await expect(
+    page.getByTestId("owner-capability-dictionary-link"),
+  ).toHaveAttribute("href", "/admin/rules?tab=dictionary")
   const url = page.url()
   await page.getByTestId("user-menu").click()
   await page.getByRole("menuitem", { name: "退出登录" }).click()
   await logInUser(page, "employee.algorithm@demo.example.com", password)
   await page.goto(url)
-  await expect(page.getByRole("alert")).toContainText(
-    "未找到该员工或你没有权限查看",
-  )
+  const scopedCard = page.getByTestId("employee-department-scoped-card")
+  await expect(scopedCard).toBeVisible()
+  await expect(scopedCard).toContainText("部门隔离 · 无查看权限")
+  await expect(scopedCard).not.toContainText("E02")
   await expect(
     page.getByRole("region", { name: "初始画像草稿", exact: true }),
   ).toHaveCount(0)
@@ -548,7 +552,7 @@ test("empty initial draft cannot submit and pending requests can be withdrawn", 
     editor.getByRole("textbox", { name: "能力说明", exact: true }),
   ).toBeVisible()
   await expect(
-    editor.getByRole("textbox", { name: "异议原因", exact: true }),
+    editor.getByRole("textbox", { name: "审批前反馈原因", exact: true }),
   ).toBeVisible()
 })
 

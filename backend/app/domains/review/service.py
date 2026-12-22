@@ -1,7 +1,9 @@
+from collections import defaultdict
+from typing import NamedTuple
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from pydantic import JsonValue
 from sqlmodel import Session, col, select
 
 from app.authz.principal import Principal
@@ -19,6 +21,7 @@ from app.domains.change_request.employee import (
 from app.domains.change_request.models import (
     ChangeItem,
     ChangeItemEvidence,
+    ChangeOp,
     ItemDecision,
     ProfileChangeRequest,
     RequestOrigin,
@@ -40,10 +43,12 @@ from app.domains.inbox.models import InboxKind
 from app.domains.inbox.service import notify
 from app.domains.org.models import Department, Employee
 from app.domains.org.service import lock_org
-from app.domains.profile.models import EvidenceRelation
+from app.domains.profile.models import EvidenceRelation, ProfileClaim
 from app.domains.profile.schemas import ClaimEvidencePublic, ClaimPublic
+from app.domains.review.models import AppealStatus, ReviewAppeal
 from app.domains.review.publish import (
     current_claims,
+    current_claims_by_subject,
     effective_evidence,
     item_evidence,
     jira_only,
@@ -53,8 +58,12 @@ from app.domains.review.routing import (
     can_review,
     inbox_review_access,
     review_assignment,
+    reviewable_employees,
 )
 from app.domains.review.schemas import (
+    BatchApproveInput,
+    BatchApproveResult,
+    BatchApproveRow,
     DecisionInput,
     DecisionResult,
     PendingReviews,
@@ -69,6 +78,143 @@ from app.models import User
 class ReviewForbidden(HTTPException):
     def __init__(self) -> None:
         super().__init__(403, "你不是当前审批人，或不能审批本人的请求")
+
+
+class SelfApprovalForbidden(ReviewForbidden):
+    def __init__(self) -> None:
+        super().__init__()
+        self.detail = "不能审批本人的请求，请由汇报线上级处理"
+        self.headers = {"X-Error-Code": "self_approval_forbidden"}
+
+
+def _user_names(session: Session, user_ids: set[UUID]) -> dict[UUID, str]:
+    return {
+        id_: full_name or username
+        for id_, full_name, username in session.exec(
+            select(User.id, User.full_name, User.username).where(
+                col(User.id).in_(user_ids)
+            )
+        ).all()
+    }
+
+
+def _approval_blocker(
+    definition: CapabilityDefinition | None,
+    before: ProfileClaim | None,
+    target_claim_id: UUID | None,
+    after: dict[str, JsonValue] | None,
+) -> str | None:
+    if definition is None:
+        return tr("能力编码不在当前启用的词典中")
+    if (before.id if before else None) != target_claim_id:
+        return tr("目标判断已被其他请求取代")
+    if after and not level_exists(definition.level_rubric, after.get("level")):
+        return tr("等级已调整，请拒绝并让员工重新选择")
+    return None
+
+
+def _preview_line(name: str, item: ChangeItem, before: ProfileClaim | None) -> str:
+    """One summary line per item; statement-only edits must not look like no-ops."""
+    level = before.level if before else None
+    after = item.after or {}
+    new_level = level if item.op == ChangeOp.ATTACH_EVIDENCE else after.get("level")
+    note = (
+        tr("仅补充依据")
+        if item.op == ChangeOp.ATTACH_EVIDENCE
+        else tr("移除判断")
+        if item.op == ChangeOp.RETRACT
+        else tr("陈述更新")
+        if before is not None
+        and new_level == level
+        and after.get("statement") != before.statement
+        else ""
+    )
+    line = f"{name}：{level or '—'} → {new_level or '—'}"
+    return f"{line}（{note}）" if note else line
+
+
+class _BatchFacts(NamedTuple):
+    item_ids: list[UUID]
+    preview: list[str]
+    has_feedback: bool
+    reasons: list[str]
+
+
+def _batch_facts(
+    session: Session,
+    principal: Principal,
+    requests: list[ProfileChangeRequest],
+    reviewers: dict[UUID, UUID | None],
+) -> dict[UUID, _BatchFacts]:
+    """Batch-load the safe-batch whitelist; empty `reasons` means eligible."""
+    org_id = principal.org_id
+    rows: dict[UUID, list[tuple[ChangeItem, CapabilityDefinition]]] = defaultdict(list)
+    for item, definition in session.exec(
+        select(ChangeItem, CapabilityDefinition)
+        .join(
+            CapabilityDefinition,
+            (col(CapabilityDefinition.id) == ChangeItem.capability_definition_id)
+            & (col(CapabilityDefinition.org_id) == ChangeItem.org_id),
+        )
+        .where(
+            ChangeItem.org_id == org_id,
+            col(ChangeItem.request_id).in_({r.id for r in requests}),
+            col(ChangeItem.decision).is_(None),
+        )
+        .order_by(col(ChangeItem.request_id), col(ChangeItem.position))
+    ).all():
+        rows[item.request_id].append((item, definition))
+    active = {
+        c.key: c
+        for c in list_capabilities(session, org_id, get_schema(session, org_id).id)
+    }
+    claims = current_claims_by_subject(
+        session, org_id, {r.subject_employee_id for r in requests}
+    )
+    appealed = set(
+        session.exec(
+            select(ReviewAppeal.request_id).where(
+                ReviewAppeal.org_id == org_id,
+                col(ReviewAppeal.request_id).in_({r.id for r in requests}),
+                ReviewAppeal.status == AppealStatus.OPEN,
+            )
+        ).all()
+    )
+    facts = {}
+    for request in requests:
+        current, items = claims[request.subject_employee_id], rows[request.id]
+        feedback = any((i.objection or "").strip() for i, _ in items)
+        blocked = not items or any(
+            _approval_blocker(
+                active.get(d.key), current.get(d.key), i.target_claim_id, i.after
+            )
+            for i, d in items
+        )
+        preview = [
+            _preview_line(definition.name, item, current.get(definition.key))
+            for item, definition in items
+        ]
+        reasons = [
+            message
+            for failed, message in (
+                (
+                    reviewers.get(request.subject_employee_id) is None,
+                    tr("你不是当前审批人，或不能审批本人的请求"),
+                ),
+                (
+                    request.submitted_via == SubmissionVia.ADMIN_HANDOVER,
+                    tr("员工尚未过目"),
+                ),
+                (feedback, tr("含审批前员工反馈，需逐条审阅")),
+                (blocked, tr("含不可直接批准的改动，需逐条审阅")),
+                (request.id in appealed, tr("存在未结申诉")),
+            )
+            if failed
+        ]
+        facts[request.id] = _BatchFacts(
+            [i.id for i, _ in items], preview, feedback, reasons
+        )
+    return facts
 
 
 def list_pending_reviews(principal: Principal, session: Session) -> PendingReviews:
@@ -96,27 +242,19 @@ def list_pending_reviews(principal: Principal, session: Session) -> PendingRevie
     )
     visible = []
     for request, subject, department in rows:
-        has_reviewers, allowed = access.get(subject.id, (False, False))
-        if allowed or (principal.is_org_admin and not has_reviewers):
-            visible.append((request, subject, department, has_reviewers, allowed))
-    counts = (
-        dict(
-            session.exec(
-                select(ChangeItem.request_id, func.count(col(ChangeItem.id)))
-                .where(
-                    ChangeItem.org_id == principal.org_id,
-                    col(ChangeItem.request_id).in_(
-                        {request.id for request, *_ in visible}
-                    ),
-                    col(ChangeItem.decision).is_(None),
-                )
-                .group_by(col(ChangeItem.request_id))
-            ).all()
-        )
+        has_reviewers, reviewer = access.get(subject.id, (False, None))
+        if reviewer is not None or (principal.is_org_admin and not has_reviewers):
+            visible.append((request, subject, department, has_reviewers, reviewer))
+    reviewers = {subject.id: reviewer for _, subject, _, _, reviewer in visible}
+    facts = (
+        _batch_facts(session, principal, [v[0] for v in visible], reviewers)
         if visible
         else {}
     )
-    for request, subject, department, has_reviewers, allowed in visible:
+    acting_ids = {r for r in reviewers.values() if r and r != principal.user_id}
+    names = _user_names(session, acting_ids) if acting_ids else {}
+    for request, subject, department, has_reviewers, reviewer in visible:
+        fact = facts[request.id]
         data.append(
             ReviewSummary(
                 id=request.id,
@@ -127,9 +265,15 @@ def list_pending_reviews(principal: Principal, session: Session) -> PendingRevie
                 submitted_via=request.submitted_via,
                 client_name=request.client_name,
                 owner_reviewed=request.submitted_via != SubmissionVia.ADMIN_HANDOVER,
-                item_count=counts.get(request.id, 0),
-                can_decide=allowed,
+                item_count=len(fact.item_ids),
+                can_decide=reviewer is not None,
                 unavailable_reason=None if has_reviewers else tr("没有可用的审批人"),
+                revision=request.revision,
+                acting_for_name=names.get(reviewer) if reviewer in acting_ids else None,
+                has_employee_feedback=fact.has_feedback,
+                capability_preview=fact.preview,
+                safe_batch_eligible=not fact.reasons,
+                batch_block_reasons=fact.reasons,
             )
         )
     return PendingReviews(data=data, count=len(data))
@@ -150,7 +294,7 @@ def _request(
     if request is None:
         raise EmployeeRecordNotFound()
     if principal.employee_id == request.subject_employee_id:
-        raise ReviewForbidden()
+        raise SelfApprovalForbidden()
     return request
 
 
@@ -222,16 +366,7 @@ def get_review(
         ]
         before = current.get(item.capability.key)
         definition = definitions.get(item.capability.key)
-        reason = (
-            tr("能力编码不在当前启用的词典中")
-            if definition is None
-            else tr("目标判断已被其他请求取代")
-            if (before.id if before else None) != item.target_claim_id
-            else tr("等级已调整，请拒绝并让员工重新选择")
-            if item.after
-            and not level_exists(definition.level_rubric, item.after.level)
-            else None
-        )
+        reason = _approval_blocker(definition, before, item.target_claim_id, row.after)
         result.append(
             ReviewItem(
                 before=ClaimPublic.model_validate(before) if before else None,
@@ -454,7 +589,8 @@ def decide(
                 for i in (pending_rows if (comment or "").strip() else reason_items)
             ]
         )
-    record_audit(
+    keys = {i.after.id: i.after.capability.key for i in preview.items}
+    audit = record_audit(
         session,
         org_id=request.org_id,
         actor_type=principal.actor_type,
@@ -466,6 +602,21 @@ def decide(
             "decision_id": str(decision.id),
             "via": via.value,
             "client_name": client_name,
+            "subject_employee_id": str(request.subject_employee_id),
+            "published_version_id": str(version.id) if version else None,
+            "previous_version_id": str(version.supersedes_version_id)
+            if version and version.supersedes_version_id
+            else None,
+            "restorable_claims": [
+                {
+                    "capability_key": keys[i.id],
+                    "published_claim_id": str(i.published_claim_id),
+                    "target_claim_id": str(i.target_claim_id)
+                    if i.target_claim_id
+                    else None,
+                }
+                for i in approved
+            ],
             "acting_for_user_id": str(decision.acting_for_user_id)
             if decision.acting_for_user_id
             else None,
@@ -524,4 +675,86 @@ def decide(
         revision=request.revision,
         published_version_id=version.id if version else None,
         returned_request_id=draft.id if draft else None,
+        audit_event_id=audit.id,
     )
+
+
+def batch_approve(
+    principal: Principal, session: Session, body: BatchApproveInput
+) -> BatchApproveResult:
+    """Approve only server-verified low-risk requests; one failure rejects the batch."""
+    lock_org(session, principal.org_id, read=True)
+    revisions = {i.request_id: i.revision for i in body.items}
+    # Lock in id order so concurrent batches cannot deadlock each other.
+    requests = [
+        _request(principal, session, id_, lock=True) for id_ in sorted(revisions)
+    ]
+    reviewers = reviewable_employees(
+        session, principal, {r.subject_employee_id for r in requests}
+    )
+    # Authority first, so a stranger cannot probe request state through 409s.
+    if any(reviewers.get(r.subject_employee_id) is None for r in requests):
+        raise ReviewForbidden()
+    if any(
+        r.revision != revisions[r.id] or r.status != RequestStatus.PENDING_REVIEW
+        for r in requests
+    ):
+        raise RequestConflict("内容已更新，请刷新查看")
+    # decide() locks employees too; take them in id order so batches cannot deadlock.
+    session.exec(
+        select(Employee.id)
+        .where(
+            Employee.org_id == principal.org_id,
+            col(Employee.id).in_({r.subject_employee_id for r in requests}),
+        )
+        .order_by(col(Employee.id))
+        .with_for_update()
+    ).all()
+    by_id = {r.id: r for r in requests}
+    subjects: set[UUID] = set()
+    for index, item in enumerate(body.items):
+        # A second version for the same person would block the first one's 24h rollback.
+        if (subject := by_id[item.request_id].subject_employee_id) in subjects:
+            raise InvalidItems(
+                [
+                    {
+                        "index": index,
+                        "message": tr("同一员工在一次批量中只能包含一项请求"),
+                    }
+                ]
+            )
+        subjects.add(subject)
+    facts = _batch_facts(session, principal, requests, reviewers)
+    errors: list[dict[str, int | str]] = [
+        {"index": index, "message": reason}
+        for index, item in enumerate(body.items)
+        for reason in facts[item.request_id].reasons
+    ]
+    if errors:
+        raise InvalidItems(errors)
+    names = _user_names(
+        session, {u for u in reviewers.values() if u} - {principal.user_id}
+    )
+    rows = []
+    for item in body.items:
+        result = decide(
+            principal,
+            session,
+            item.request_id,
+            item.revision,
+            [
+                DecisionInput(item_id=id_, decision=ItemDecision.APPROVED)
+                for id_ in facts[item.request_id].item_ids
+            ],
+        )
+        reviewer = reviewers[by_id[item.request_id].subject_employee_id]
+        rows.append(
+            BatchApproveRow(
+                request_id=result.request_id,
+                decision_id=result.decision_id,
+                published_version_id=result.published_version_id,
+                audit_event_id=result.audit_event_id,
+                acting_for_name=names.get(reviewer) if reviewer else None,
+            )
+        )
+    return BatchApproveResult(data=rows)

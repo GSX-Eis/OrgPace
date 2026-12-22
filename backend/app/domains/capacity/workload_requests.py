@@ -1,15 +1,16 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlmodel import Session, col, or_, select
+from pydantic import JsonValue
+from sqlmodel import Session, col, func, or_, select, update
 
 from app.authz.principal import Principal
+from app.domains.audit.rollback import register_policy_restorer
 from app.domains.base import utc_now
 from app.domains.capacity import calendar
-from app.domains.capacity.common import (
-    EXTENSION_REVIEW_NOTICE as EXTENSION_REVIEW_NOTICE,
-)
+from app.domains.capacity import workload_weeks as ww
 from app.domains.capacity.common import (
     WORKLOAD_REVIEW_NOTICE as WORKLOAD_REVIEW_NOTICE,
 )
@@ -24,6 +25,7 @@ from app.domains.capacity.common import (
 )
 from app.domains.capacity.forecast import refresh_org_forecasts
 from app.domains.capacity.models import (
+    CapacityInboxLink,
     CapacityRequestStatus,
     CapacityWeek,
     CapacityWorkloadRequest,
@@ -33,6 +35,8 @@ from app.domains.capacity.schemas import (
     WorkloadDecisionInput,
     WorkloadRequestInput,
     WorkloadRequestList,
+    WorkloadRequestPreview,
+    WorkloadRequestPreviewWeek,
     WorkloadRequestPublic,
 )
 from app.domains.capacity.settings import require_enabled
@@ -91,27 +95,27 @@ def request_workload_change(
         org_id=principal.org_id, employee_id=subject.id, **body.model_dump()
     )
     session.add(row)
+    session.flush()
     reviewers = workload_reviewers(principal, session, subject.id)
     primary_ids = set(reviewers_for(session, principal.org_id, subject.id))
     for user in reviewers:
         if user.id not in primary_ids:
             continue
         msg_zh, msg_en = bilingual(
-            "有负荷调整申请等你审批（周次 {start} 至 {end}）。请前往「待审批 → 负荷与延期」处理。",
+            "有负荷调整申请等你审批（周次 {start} 至 {end}）。请前往「待审批 → 负荷调整」处理。",
             start=body.start_week,
             end=body.end_week,
         )
-        add_item(
-            session,
-            InboxItem(
-                org_id=principal.org_id,
-                recipient_user_id=user.id,
-                kind=InboxKind.CAPACITY,
-                target_type=InboxTargetType.REVIEWS_WORKLOAD,
-                message=msg_zh,
-                message_en=msg_en,
-            ),
+        todo = InboxItem(
+            org_id=principal.org_id,
+            recipient_user_id=user.id,
+            kind=InboxKind.CAPACITY,
+            target_type=InboxTargetType.REVIEWS_WORKLOAD,
+            message=msg_zh,
+            message_en=msg_en,
         )
+        add_item(session, todo)
+        record_capacity_inbox_link(session, todo, workload_request_id=row.id)
     base = session.exec(
         select(CapacityWeek.other_percent).where(
             CapacityWeek.org_id == principal.org_id,
@@ -131,6 +135,44 @@ def request_workload_change(
     )
     result = WorkloadRequestPublic.model_validate(row)
     result.reviewer_names = workload_reviewer_names(principal, session, reviewers)
+    return result
+
+
+def _projections(
+    session: Session, oid: UUID, rows: list[CapacityWorkloadRequest]
+) -> dict[UUID, tuple[int | None, bool]]:
+    """Per request: worst week of requested + platform load, and baseline coverage."""
+    if not rows:
+        return {}
+    this = calendar.this_week(session, oid)
+    spans: dict[UUID, tuple[date, int]] = {}
+    for r in rows:
+        first = r.start_week or this
+        last = max(r.end_week or first, first)
+        count = (last - first).days // 7 + 1
+        # The employee's pending requests are merged into one covering span.
+        old_first, old_count = spans.get(r.employee_id, (first, count))
+        low = min(first, old_first)
+        high = max(
+            first + timedelta(weeks=count), old_first + timedelta(weeks=old_count)
+        )
+        spans[r.employee_id] = (low, (high - low).days // 7)
+    loaded = calendar.loads(
+        session, oid, list(spans), min(f for f, _ in spans.values()), 1, spans=spans
+    )
+    by_week = {e: {w.week_start: w for w in weeks} for e, weeks in loaded.items()}
+    result: dict[UUID, tuple[int | None, bool]] = {}
+    for r in rows:
+        first = r.start_week or this
+        last = max(r.end_week or first, first)
+        wanted = [
+            first + timedelta(weeks=i) for i in range((last - first).days // 7 + 1)
+        ]
+        present = [
+            by_week[r.employee_id][d] for d in wanted if d in by_week[r.employee_id]
+        ]
+        totals = [r.requested_percent + w.platform_percent for w in present]
+        result[r.id] = (max(totals, default=None), len(present) == len(wanted))
     return result
 
 
@@ -181,16 +223,73 @@ def list_workload_requests(
         if reviewer is not None and reviewer != principal.user_id
     }
     reviewer_names = user_names(session, principal.org_id, delegated)
+    projected = _projections(
+        session,
+        principal.org_id,
+        [
+            row
+            for row, _ in rows
+            if row.status == CapacityRequestStatus.PENDING
+            and reviewers.get(row.employee_id) is not None
+        ],
+    )
     data = [
         WorkloadRequestPublic(
             **row.model_dump(),
             employee_name=employee_name,
             on_behalf_of_name=reviewer_names.get(reviewer),
+            projected_max_total_percent=projected.get(row.id, (None, True))[0],
+            has_platform_baseline=projected.get(row.id, (None, True))[1],
         )
         for row, employee_name in rows
         if (reviewer := reviewers.get(row.employee_id)) is not None
     ]
     return WorkloadRequestList(data=data, count=len(data))
+
+
+def preview_workload_request(
+    principal: Principal, session: Session, request_id: UUID
+) -> WorkloadRequestPreview:
+    """Base load of the requester for every week the request covers.
+
+    Uses the same authority as the decision (reviewer or reporting-line
+    delegate), so it never widens the team load matrix visibility.
+    """
+    require_enabled(principal, session)
+    row = session.exec(
+        select(CapacityWorkloadRequest).where(
+            CapacityWorkloadRequest.org_id == principal.org_id,
+            CapacityWorkloadRequest.id == request_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise CapacityNotFound()
+    employee(principal, session, row.employee_id)
+    if can_review(session, principal, row.employee_id) is None:
+        raise CapacityNotFound()
+    start = row.start_week or calendar.this_week(session, principal.org_id)
+    end = max(row.end_week or start, start)
+    loaded = calendar.loads(
+        session,
+        principal.org_id,
+        [row.employee_id],
+        start,
+        (end - start).days // 7 + 1,
+    )[row.employee_id]
+    return WorkloadRequestPreview(
+        request_id=row.id,
+        employee_id=row.employee_id,
+        start_week=start,
+        end_week=end,
+        weeks=[
+            WorkloadRequestPreviewWeek(
+                week_start=w.week_start,
+                other_percent=w.other_percent,
+                platform_percent=w.platform_percent,
+            )
+            for w in loaded
+        ],
+    )
 
 
 def decide_workload_request(
@@ -226,6 +325,10 @@ def decide_workload_request(
     ).one()
     if row.status != CapacityRequestStatus.PENDING:
         raise CapacityConflict()
+    if body.approve:
+        peak, _ = _projections(session, principal.org_id, [row])[row.id]
+        if peak is not None and peak > 100:
+            raise HTTPException(422, "审批后总负荷将超过 100% 上限，不能批准")
     start = row.start_week or calendar.this_week(session, principal.org_id)
     end = row.end_week or start
     before = session.exec(
@@ -235,7 +338,11 @@ def decide_workload_request(
             CapacityWeek.week_start == start,
         )
     ).one_or_none()
+    oid, eid = principal.org_id, row.employee_id
+    bw: dict[str, dict[str, int | str | None]] = {}
+    written: dict[str, JsonValue] = {}
     if body.approve:
+        bw = ww.snapshot_employee_weeks(session, oid, eid, start, end)
         for offset in range((end - start).days // 7 + 1):
             set_week(
                 principal,
@@ -244,7 +351,20 @@ def decide_workload_request(
                 row.requested_percent,
                 start + timedelta(weeks=offset),
             )
-        refresh_org_forecasts(session, principal.org_id, employee_ids=[row.employee_id])
+        refresh_org_forecasts(session, oid, employee_ids=[eid])
+        # Rollback compares these stamps so a later confirmation is never overwritten.
+        written = {
+            w.week_start.isoformat(): w.confirmed_at.isoformat()
+            for w in session.exec(
+                select(CapacityWeek).where(
+                    CapacityWeek.org_id == oid,
+                    CapacityWeek.employee_id == eid,
+                    col(CapacityWeek.week_start).in_(
+                        [date.fromisoformat(k) for k in bw]
+                    ),
+                )
+            ).all()
+        }
     row.status = (
         CapacityRequestStatus.APPROVED
         if body.approve
@@ -254,8 +374,25 @@ def decide_workload_request(
         principal.user_id,
         manager_id if manager_id != principal.user_id else None,
     )
-    row.decided_at, row.decision_note = utc_now(), body.note
+    now = utc_now()
+    row.decided_at, row.decision_note = now, body.note
     session.add(row)
+    # Close the reviewers' open to-dos so they leave the pending track once decided.
+    session.exec(
+        update(InboxItem)
+        .where(
+            col(InboxItem.org_id) == oid,
+            col(InboxItem.target_type) == InboxTargetType.REVIEWS_WORKLOAD,
+            col(InboxItem.done_at).is_(None),
+            col(InboxItem.id).in_(
+                select(CapacityInboxLink.inbox_item_id).where(
+                    CapacityInboxLink.org_id == oid,
+                    CapacityInboxLink.workload_request_id == row.id,
+                )
+            ),
+        )
+        .values(done_at=now, read_at=func.coalesce(InboxItem.read_at, now))
+    )
     audit(
         principal,
         session,
@@ -269,6 +406,17 @@ def decide_workload_request(
         {
             "before_percent": before,
             "after_percent": row.requested_percent if body.approve else before,
+            **(
+                {
+                    "employee_id": str(eid),
+                    "start_week": start.isoformat(),
+                    "end_week": end.isoformat(),
+                    "before_weeks": cast("JsonValue", bw),
+                    "written_weeks": written,
+                }
+                if body.approve
+                else {}
+            ),
             **(
                 {
                     "acting_for_user_id": str(row.decided_for_user_id),
@@ -335,4 +483,72 @@ def decide_workload_request(
         )
         add_item(session, notice)
         record_capacity_inbox_link(session, notice, workload_request_id=row.id)
+    if body.approve:
+        ex = {"request_id": str(row.id)}
+        ww.defer_cap(session, oid, eid, (start, end), bw, "load_change", ex)
     return WorkloadRequestPublic.model_validate(row)
+
+
+def _restore_workload_weeks(
+    session: Session, principal: Principal, details: dict[str, JsonValue]
+) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
+    """Put each approved week back to its pre-approval confirmed value (or none)."""
+    weeks, written = details.get("before_weeks"), details.get("written_weeks")
+    if (
+        not isinstance(weeks, dict)
+        or not isinstance(written, dict)
+        or not details.get("employee_id")
+    ):
+        raise HTTPException(422, "该事件不支持撤回")
+    oid, eid = principal.org_id, UUID(str(details["employee_id"]))
+    if principal.employee_id == eid:
+        raise HTTPException(403, "不能撤回本人负荷的审批，请由其他管理员处理")
+    employee(principal, session, eid, lock=True)
+    current = {
+        w.week_start: w
+        for w in session.exec(
+            select(CapacityWeek).where(
+                CapacityWeek.org_id == oid, CapacityWeek.employee_id == eid
+            )
+        ).all()
+    }
+    for key in weeks:
+        row, stamp = current.get(date.fromisoformat(key)), written.get(key)
+        if (
+            row is None
+            or not isinstance(stamp, str)
+            or row.confirmed_at != datetime.fromisoformat(stamp)
+        ):
+            raise HTTPException(409, "该周负荷已有更新，无法撤回")
+    previous: dict[str, JsonValue] = {}
+    restored: dict[str, JsonValue] = {}
+    for key, snap in weeks.items():
+        week = date.fromisoformat(key)
+        percent = snap.get("other_percent") if isinstance(snap, dict) else None
+        previous[key] = current[week].other_percent if week in current else None
+        restored[key] = percent
+        confirmed_at, confirmed_by = (
+            (snap.get("confirmed_at"), snap.get("confirmed_by_user_id"))
+            if isinstance(snap, dict)
+            else (None, None)
+        )
+        if percent is None and week in current:
+            session.delete(current[week])
+        elif isinstance(percent, int) and isinstance(confirmed_at, str):
+            # Restore the original stamp; the rolling-back admin stays in the audit event.
+            row = current[week]
+            row.other_percent = percent
+            row.confirmed_at = datetime.fromisoformat(confirmed_at)
+            if isinstance(confirmed_by, str):
+                row.confirmed_by_user_id = UUID(confirmed_by)
+            session.add(row)
+        elif isinstance(percent, int):
+            ww.set_week(principal, session, eid, percent, week)  # pre-metadata events
+    session.flush()
+    refresh_org_forecasts(session, oid, employee_ids=[eid])
+    return previous, restored
+
+
+register_policy_restorer(
+    "capacity.workload_request_approved", _restore_workload_weeks, uses_details=True
+)

@@ -32,7 +32,6 @@ LAYER_BY_DOMAIN: dict[str, int] = {
     "source": 2,
     "work": 2,
     "capacity": 2,
-    "planning": 2,
     "collab": 2,
     "inbox": 2,
     "employee_tools": 2,
@@ -326,16 +325,14 @@ def test_bot_admin_assistant_new_edge_blocked_and_stale_whitelist_rejected(
         "from typing import TYPE_CHECKING\n"
         "from app.domains.bot.models import BotSession\n"
         "from app.domains.bot.schemas import BotReply\n"
-        "from app.domains.capacity.demand_schemas import DemandListInput\n"
+        "from app.domains.capacity.schemas import WorkloadWeeksInput\n"
         "if TYPE_CHECKING:\n"
         "    from app.domains.im.notifications import enqueue\n"
     )
 
     result = analyze_domains(
         tmp_path,
-        upward_whitelist={
-            ("capacity/assistant.py", "app.domains.bot.tools.confirm_plan_reply")
-        },
+        upward_whitelist={("capacity/assistant.py", "app.domains.bot.tools")},
         bot_aa_whitelist={("admin_assistant/core.py", "app.domains.bot.store")},
     )
     assert result.upward_violations == []
@@ -343,7 +340,7 @@ def test_bot_admin_assistant_new_edge_blocked_and_stale_whitelist_rejected(
         "bot/new_bad.py -> app.domains.admin_assistant.core.run"
     ]
     assert result.stale_upward_whitelist == [
-        "capacity/assistant.py: app.domains.bot.tools.confirm_plan_reply"
+        "capacity/assistant.py: app.domains.bot.tools"
     ]
     assert result.stale_bot_aa_whitelist == [
         "admin_assistant/core.py: app.domains.bot.store"

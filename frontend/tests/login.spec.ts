@@ -63,7 +63,7 @@ test("Log in with email regardless of case", async ({ page }) => {
   )
   await page.getByRole("button", { name: "登录" }).click()
   await expect(page).toHaveURL("/assistant")
-  await page.getByRole("link", { name: "组织", exact: true }).click()
+  await page.getByRole("link", { name: "我的能力画像", exact: true }).click()
   await page.waitForURL(/\/employees\/[0-9a-f-]+$/)
   await expect(page.getByTestId("user-menu")).toBeVisible()
 })
@@ -163,7 +163,7 @@ for (const path of ["/", "/settings", "/employees"]) {
 
     await fillForm(page, firstSuperuser, firstSuperuserPassword)
     await page.getByRole("button", { name: "登录" }).click()
-    await page.waitForURL(/\/assistant\?mode=admin(?:&session=[0-9a-f-]+)?$/)
+    await page.waitForURL("/onboarding")
     await expect(page.getByTestId("user-menu")).toBeVisible()
   })
 }

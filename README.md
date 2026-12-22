@@ -35,7 +35,7 @@
 
 <a id="90s-demo"></a>
 
-https://github.com/user-attachments/assets/c7d4a1d5-883c-410e-8ed3-0ec6eef90d0c
+https://github.com/user-attachments/assets/6ac25006-c54e-4a6e-b323-37438178cc7d
 
 <p align="center"><em>Where did the project stall? Do we have real capacity? What if plans shift? — Let OrgPace schedule it.</em></p>
 

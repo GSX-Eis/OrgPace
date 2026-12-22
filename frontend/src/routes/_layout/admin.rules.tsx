@@ -1,6 +1,10 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
-import { AdminSection, tabSearch } from "@/components/Admin/AdminTabs"
+import {
+  AdminPermissionBoundary,
+  AdminSection,
+  tabSearch,
+} from "@/components/Admin/AdminTabs"
 import { ApprovalPolicy } from "@/components/Admin/ApprovalPolicy"
 import { UpdateSettings } from "@/components/Admin/UpdateSettings"
 import { CapacitySettings } from "@/components/Capacity/CapacitySettings"
@@ -36,18 +40,22 @@ export const Route = createFileRoute("/_layout/admin/rules")({
 
 function Rules() {
   const { t } = useTranslation()
-  const { roles } = useOrg()
+  const { org, roles } = useOrg()
   const { tab } = Route.useSearch()
+  const isAdmin = roles.includes("org_admin")
+  if (org && !isAdmin && tab && tab !== "dictionary") {
+    return <AdminPermissionBoundary />
+  }
   const sections = [
-    {
-      value: "dictionary",
-      title: t("admin.routes.rulesTabs.dictionary"),
-      component: CapabilityDictionary,
-    },
     {
       value: "approval",
       title: t("admin.routes.rulesTabs.approval"),
       component: Approval,
+    },
+    {
+      value: "capacity",
+      title: t("admin.routes.rulesTabs.capacity"),
+      component: CapacitySettings,
     },
     {
       value: "reminders",
@@ -55,15 +63,15 @@ function Rules() {
       component: Reminders,
     },
     {
-      value: "capacity",
-      title: t("admin.routes.rulesTabs.capacity"),
-      component: CapacitySettings,
+      value: "dictionary",
+      title: t("admin.routes.rulesTabs.dictionary"),
+      component: CapabilityDictionary,
     },
   ]
   return (
     <AdminSection
-      sections={roles.includes("org_admin") ? sections : sections.slice(0, 1)}
-      tab={tab}
+      sections={isAdmin ? sections : [sections[3]]}
+      tab={isAdmin ? tab : "dictionary"}
     />
   )
 }

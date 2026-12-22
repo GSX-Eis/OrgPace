@@ -3,7 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router"
 import { isAxiosError } from "axios"
 import type { TFunction } from "i18next"
 import { ArrowLeft, ArrowRight, FileText } from "lucide-react"
-import { useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   type DecisionInput,
@@ -18,9 +18,15 @@ import {
 } from "@/components/Common/WorkbenchPrimitives"
 import { EvidenceSheet } from "@/components/Profile/EvidenceSheet"
 import { LevelBadge } from "@/components/Profile/LevelBadge"
-import { ProfileError, ProfileLoading } from "@/components/Profile/QueryState"
+import { OrgState } from "@/components/Profile/OrgState"
+import { ProfileLoading } from "@/components/Profile/QueryState"
 import { RequestSourceBadge } from "@/components/Profile/RequestTimeline"
 import { StatusBadge } from "@/components/Profile/StatusBadge"
+import { classifyReviewError } from "@/components/Reviews/approvalGates"
+import {
+  ConfirmApproveCheck,
+  RejectPrivacyNote,
+} from "@/components/Reviews/GateControls"
 import { SetupError } from "@/components/Setup/SetupError"
 import { Button } from "@/components/ui/button"
 import {
@@ -49,16 +55,88 @@ function approvalStatusHint(
   }
 }
 
+/** A load that gets no answer for this long is treated as failed, never as endless loading. */
+const STALL_MS = 15000
+
+function useStalled(active: boolean) {
+  const [stalled, setStalled] = useState(false)
+  useEffect(() => {
+    if (!active) return setStalled(false)
+    if (stalled) return
+    const timer = setTimeout(() => setStalled(true), STALL_MS)
+    return () => clearTimeout(timer)
+  }, [active, stalled])
+  return { stalled, restart: () => setStalled(false) }
+}
+
+/** Never a blank page: say what happened, retry, or leave for the queue. */
+function ReviewNotice({
+  children,
+  onRetry,
+  self,
+}: {
+  children: ReactNode
+  onRetry: () => void
+  self?: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      role="alert"
+      data-testid={self ? "self-approval-forbidden" : undefined}
+      className={cn(
+        "space-y-4",
+        self &&
+          "rounded-md border border-destructive/50 bg-destructive/10 p-4 text-destructive",
+      )}
+    >
+      {children}
+      <div className="flex flex-wrap gap-2">
+        {!self && (
+          <Button variant="outline" onClick={onRetry}>
+            {t("common.actions.retry")}
+          </Button>
+        )}
+        <Button asChild variant="outline">
+          <Link to="/reviews">{t("reviews.detail.backToReviews")}</Link>
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function ReviewPage() {
-  const { org } = useOrg()
+  const { t } = useTranslation()
+  const cache = useQueryClient()
+  const { org, isPending, isError, refetch } = useOrg()
   const { requestId } = Route.useParams()
-  return org ? (
-    <ReviewForm
-      key={`${org.id}:${requestId}`}
-      orgId={org.id}
-      requestId={requestId}
-    />
-  ) : null
+  const { stalled, restart } = useStalled(!org && isPending)
+  if (org)
+    return (
+      <ReviewForm
+        key={`${org.id}:${requestId}`}
+        orgId={org.id}
+        requestId={requestId}
+      />
+    )
+  const retryOrg = async () => {
+    restart()
+    if (stalled) await cache.cancelQueries({ queryKey: ["memberships"] })
+    await refetch()
+  }
+  if (stalled || isError)
+    return (
+      <ReviewNotice onRetry={retryOrg}>
+        <p>
+          {t(
+            stalled
+              ? "reviews.detail.fallback.timeout"
+              : "common.nav.orgState.loadFailed",
+          )}
+        </p>
+      </ReviewNotice>
+    )
+  return <OrgState />
 }
 
 const decisionStyles: Record<DecisionInput["decision"], string> = {
@@ -76,6 +154,7 @@ function ReviewForm({
   requestId: string
 }) {
   const { t } = useTranslation()
+  const { roles } = useOrg()
   const decisionOptions: [DecisionInput["decision"], string][] = [
     ["approved", t("reviews.detail.decisions.approved")],
     ["rejected", t("reviews.detail.decisions.rejected")],
@@ -87,18 +166,22 @@ function ReviewForm({
   const [decisions, setDecisions] = useState<Record<string, DecisionInput>>({})
   const [comment, setComment] = useState("")
   const [confirm, setConfirm] = useState(false)
+  const [ack, setAck] = useState(false)
   const [revision, setRevision] = useState(0)
   const [stale, setStale] = useState(false)
   const [evidenceId, setEvidenceId] = useState<string | null>(null)
+  const queryKey = ["review", orgId, requestId]
   const query = useQuery({
-    queryKey: ["review", orgId, requestId],
+    queryKey,
     // Review access can expire; discard restricted content when its view closes.
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    queryFn: async () => (await ReviewsService.getReview({ path })).data,
+    queryFn: async ({ signal }) =>
+      (await ReviewsService.getReview({ path, signal })).data,
     retry: false,
   })
+  const { stalled, restart } = useStalled(query.isPending)
   const mutation = useMutation({
     mutationFn: () =>
       ReviewsService.decide({
@@ -141,25 +224,41 @@ function ReviewForm({
         </Link>
       </div>
     )
-  if (query.isPending) return <ProfileLoading />
-  if (query.isError) {
-    if (
-      isAxiosError(query.error) &&
-      [403, 404].includes(query.error.response?.status ?? 0)
+  const retry = async () => {
+    restart()
+    if (stalled) await cache.cancelQueries({ queryKey, exact: true })
+    await query.refetch()
+  }
+  if (query.isPending)
+    return stalled ? (
+      <ReviewNotice onRetry={retry}>
+        <p>{t("reviews.detail.fallback.timeout")}</p>
+      </ReviewNotice>
+    ) : (
+      <ProfileLoading />
     )
-      return (
-        <div role="alert" className="space-y-4">
-          <p>
-            {stale
-              ? t("reviews.detail.staleError")
-              : t("reviews.detail.unavailableError")}
-          </p>
-          <Link className="text-primary underline" to="/reviews">
-            {t("reviews.detail.backToReviews")}
-          </Link>
-        </div>
-      )
-    return <ProfileError retry={() => query.refetch()} />
+  if (query.isError) {
+    const kind = classifyReviewError(query.error)
+    return (
+      <ReviewNotice onRetry={retry} self={kind === "self"}>
+        {kind === "self" && (
+          <p className="font-semibold">{t("reviews.gate.selfTitle")}</p>
+        )}
+        <p>
+          {t(
+            {
+              self: "reviews.gate.selfBody",
+              forbidden: "reviews.gate.forbiddenError",
+              notFound: "reviews.gate.notFoundError",
+              other: "reviews.detail.fallback.loadFailed",
+            }[kind],
+          )}
+        </p>
+        {(kind === "forbidden" || kind === "notFound") && (
+          <p className="text-sm">{t("reviews.detail.fallback.handled")}</p>
+        )}
+      </ReviewNotice>
+    )
   }
   const items = query.data.items
     .filter((item) => !item.after.decision)
@@ -175,6 +274,9 @@ function ReviewForm({
           : !!value.reason?.trim())
       )
     })
+  const hasApproval = Object.values(decisions).some(
+    (d) => d.decision === "approved",
+  )
   return (
     <WorkspacePage>
       <h1 className="sr-only">{t("reviews.detail.heading")}</h1>
@@ -198,6 +300,7 @@ function ReviewForm({
           event.preventDefault()
           if (!valid || mutation.isPending || query.isFetching) return
           setRevision(query.data.revision)
+          setAck(false)
           setConfirm(true)
         }}
       >
@@ -359,8 +462,11 @@ function ReviewForm({
                   </p>
                 )}
                 {query.data.acting_for_name && (
-                  <p className="font-medium text-primary">
-                    {t("reviews.detail.actingFor", {
+                  <p
+                    data-testid="acting-for-badge"
+                    className="font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    {t("reviews.gate.actingBanner", {
                       name: query.data.acting_for_name,
                     })}
                   </p>
@@ -448,6 +554,9 @@ function ReviewForm({
                       />
                     </label>
                   )}
+                  {value && value.decision !== "approved" && (
+                    <RejectPrivacyNote i18nKey="reviews.gate.rejectPrivacyProfile" />
+                  )}
                 </fieldset>
               )
             })}
@@ -515,8 +624,20 @@ function ReviewForm({
               {t("reviews.detail.confirmOverallComment", { comment })}
             </p>
           )}
+          {hasApproval && (
+            <ConfirmApproveCheck
+              checked={ack}
+              onChange={setAck}
+              revocable={roles.includes("org_admin") ? "admin" : "request"}
+            />
+          )}
           <Button
-            disabled={mutation.isPending || !valid || query.isFetching}
+            disabled={
+              mutation.isPending ||
+              !valid ||
+              query.isFetching ||
+              (hasApproval && !ack)
+            }
             onClick={() => mutation.mutate()}
           >
             {mutation.isPending

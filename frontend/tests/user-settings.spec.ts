@@ -159,8 +159,10 @@ test.describe("employee settings", () => {
       page,
     }) => {
       await logInUser(page, email, process.env.DEMO_USER_PASSWORD!)
-      await page.getByRole("link", { name: "组织", exact: true }).click()
-      await page.getByRole("tab", { name: "档案", exact: true }).click()
+      await page
+        .getByRole("link", { name: "我的能力画像", exact: true })
+        .click()
+      await page.getByRole("tab", { name: "能力画像字段", exact: true }).click()
       const fields = page.getByRole("region", { name: "员工信息" })
       for (const label of ["部门", "职位", "在职状态", "直属上级"])
         await expect(fields.getByText(label, { exact: true })).toBeVisible()
@@ -172,7 +174,7 @@ test.describe("employee settings", () => {
         }),
       ).toBeVisible()
       await expect(fields.locator("input, button")).toHaveCount(0)
-      await page.getByRole("link", { name: "设置", exact: true }).click()
+      await page.getByRole("link", { name: "个人设置", exact: true }).click()
       await expect(
         page.getByRole("region", { name: "个人信息" }),
       ).toContainText(email)

@@ -408,7 +408,8 @@ def test_forecast_not_confirmed_for_other_pending_hold(tx_db: Session) -> None:
     tx_db.add(pending)
     tx_db.flush()
     before = e.load(g.id)
-    expected_hold = replace(c, commitment_id=f"{c.commitment_id}::hold::{pending.id}")
+    hold_id = f"{c.commitment_id}::hold::{pending.id}"
+    expected_hold = replace(c, commitment_id=hold_id, is_hold=True)
     assert before.commitment(expected_hold.commitment_id) == expected_hold
     p = sp.GraphPatch((sp.ShiftWorkWindow(str(w.id), 7),))
     after = sp.apply_patch(before, p)

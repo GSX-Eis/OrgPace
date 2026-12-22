@@ -1,14 +1,16 @@
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
-from sqlmodel import select
+from fastapi import APIRouter, Query
 
 from app.api.deps import SessionDep
 from app.authz.deps import OrgPrincipalDep
-from app.authz.policies import employee_scope_clause
-from app.domains.org.models import Employee, EmploymentStatus
+from app.domains.org.models import EmploymentStatus
 from app.domains.org.schemas import EmployeesPublic, EmployeeSummary
-from app.domains.org.service import employee_summary, list_employees
+from app.domains.org.service import (
+    employee_summary,
+    list_employees,
+    visible_employee_or_scoped,
+)
 from app.domains.profile.models import ProgressReviewStatus
 
 router = APIRouter(prefix="/orgs/{org_id}/employees", tags=["employees"])
@@ -41,11 +43,5 @@ def read_employees(
 def read_employee(
     employee_id: UUID, session: SessionDep, principal: OrgPrincipalDep
 ) -> EmployeeSummary:
-    employee = session.exec(
-        select(Employee).where(
-            employee_scope_clause(principal), Employee.id == employee_id
-        )
-    ).first()
-    if employee is None:
-        raise HTTPException(status_code=404, detail="未找到该员工或你没有权限查看")
+    employee = visible_employee_or_scoped(session, principal, employee_id)
     return employee_summary(session, employee, principal)
