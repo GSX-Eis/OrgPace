@@ -730,3 +730,240 @@ test("NERE-1216：我的负荷统一网格与详情、可用上限加请假标�
   ).json()
   expect(auditRes.count).toBe(3)
 })
+
+test("NERE-4015：visibility_mode=open 下部门经理跨部门只读查看 /capacity 与 /employees，切回 department_scoped 恢复隔离", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120000)
+  const password = "synthetic-nere4015-password-2026"
+  const post = async (url: string, data: object, token?: string) => {
+    const response = await request.post(url, {
+      data,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
+  }
+  const setup = await post("/api/v1/private/setup-tokens", {
+    purpose: "new_org",
+  })
+  const admin = await post("/api/v1/setup/initialize", {
+    token: setup.token,
+    org_name: "合成双模式权限企业",
+    admin_username: `nere4015-${crypto.randomUUID()}@example.com`,
+    admin_password: password,
+  })
+  const base = `/api/v1/orgs/${admin.org_id}`
+  const headers = { Authorization: `Bearer ${admin.access_token}` }
+
+  // 创建两个部门：产品交付部（经理 M + 员工 P1）与研发部（跨部门员工 R1/R2）
+  const roster = await request.post(`${base}/roster/imports`, {
+    headers,
+    multipart: {
+      file: {
+        name: "roster.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(
+          `工号,姓名,部门,上级工号,邮箱\nM,林交付经理,产品交付部,,m-${crypto.randomUUID()}@example.com\nP1,陈产品,产品交付部,M,p1-${crypto.randomUUID()}@example.com\nR1,陆研发,研发部,,r1-${crypto.randomUUID()}@example.com\nR2,许后端,研发部,,r2-${crypto.randomUUID()}@example.com\n`,
+        ),
+      },
+    },
+  })
+  expect(roster.ok(), await roster.text()).toBeTruthy()
+  const preview = await roster.json()
+  await post(
+    `${base}/roster/imports/${preview.id}/apply`,
+    { base_revision: preview.base_revision },
+    admin.access_token,
+  )
+  await post(
+    `${base}/capabilities/versions`,
+    {
+      expected_version: 0,
+      definitions: [
+        {
+          key: "backend_api",
+          name: "后端接口",
+          category: "研发",
+          description: "后端接口开发",
+          level_rubric: {
+            levels: [
+              { key: "routine", label: "独立完成", description: "独立完成" },
+            ],
+          },
+        },
+      ],
+    },
+    admin.access_token,
+  )
+  expect(
+    (await request.post(`${base}/accounts/issue`, { headers, data: {} })).ok(),
+  ).toBeTruthy()
+  const accounts: EmployeeAccount[] = (
+    await (await request.get(`${base}/accounts`, { headers })).json()
+  ).data
+  const manager = accounts.find((row) => row.employee_code === "M")!
+  const otherEmp = accounts.find((row) => row.employee_code === "R1")!
+
+  await post(
+    `${base}/role-grants`,
+    {
+      user_id: manager.account!.user_id,
+      role: "dept_manager",
+      department_id: manager.department!.id,
+    },
+    admin.access_token,
+  )
+  expect(
+    (
+      await request.put(`${base}/capacity-settings`, {
+        headers,
+        data: { enabled: true },
+      })
+    ).ok(),
+  ).toBeTruthy()
+  expect(
+    (
+      await request.put(`${base}/collab/settings`, {
+        headers,
+        data: { visibility_mode: "open", approval_mode: "manager_routed" },
+      })
+    ).ok(),
+  ).toBeTruthy()
+
+  // 为跨部门员工陆研发发布画像并登记一条本人请假
+  await post(
+    `${base}/employees/${otherEmp.id}/profile/direct-edits`,
+    {
+      base_revision: null,
+      items: [
+        {
+          op: "add",
+          capability_key: "backend_api",
+          statement: "负责核心服务开发",
+          level: "routine",
+        },
+      ],
+    },
+    admin.access_token,
+  )
+  const loginAs = async (acc: EmployeeAccount) => {
+    const reset = await post(
+      `${base}/accounts/${acc.account!.user_id}/reset-password`,
+      {},
+      admin.access_token,
+    )
+    const login = await request.post("/api/v1/login/access-token", {
+      form: { username: reset.username, password: reset.initial_password },
+    })
+    expect(login.ok(), await login.text()).toBeTruthy()
+    const changed = await request.patch("/api/v1/users/me/password", {
+      headers: { Authorization: `Bearer ${(await login.json()).access_token}` },
+      data: {
+        current_password: reset.initial_password,
+        new_password: password,
+      },
+    })
+    expect(changed.ok(), await changed.text()).toBeTruthy()
+    return (await changed.json()).access_token as string
+  }
+  const mgrToken = await loginAs(manager)
+  const otherToken = await loginAs(otherEmp)
+  const myData = await (
+    await request.get(`${base}/capacity/workloads/me`, {
+      headers: { Authorization: `Bearer ${otherToken}` },
+    })
+  ).json()
+  const w0 = myData.weeks[0].week_start as string
+  expect(
+    (
+      await request.post(`${base}/capacity/unavailability`, {
+        headers: { Authorization: `Bearer ${otherToken}` },
+        data: {
+          employee_id: otherEmp.id,
+          start_date: w0,
+          end_date: w0,
+        },
+      })
+    ).ok(),
+  ).toBeTruthy()
+
+  const failed404: string[] = []
+  page.on("response", (res) => {
+    if (res.status() === 404 && res.url().includes("/api/v1/")) {
+      failed404.push(res.url())
+    }
+  })
+
+  const openAsManager = async (path: string) => {
+    await page.goto("/login")
+    await page.evaluate(
+      ({ token, orgId }) => {
+        localStorage.setItem("access_token", token)
+        localStorage.setItem("current_org_id", orgId)
+      },
+      { token: mgrToken, orgId: admin.org_id },
+    )
+    await page.goto(path)
+  }
+
+  // 1. open 模式下 /capacity?tab=team 可见研发部、选中研发部无 404、无编辑按钮、点开详情抽屉无错
+  await openAsManager("/capacity?tab=team")
+  const table = page.getByRole("table", { name: "团队负荷，按部门、姓名排序" })
+  await expect(
+    table.getByRole("row").filter({ hasText: "陆研发" }),
+  ).toBeVisible()
+  await page.locator("#capacity-department").click()
+  await expect(page.getByRole("option", { name: "研发部" })).toBeVisible()
+  await page.getByRole("option", { name: "研发部" }).click()
+  const r1Row = table.getByRole("row").filter({ hasText: "陆研发" })
+  await expect(r1Row).toBeVisible()
+  await expect(r1Row.getByRole("button", { name: "设置" })).toHaveCount(0)
+  await r1Row.getByRole("button").first().click()
+  const drawer = page.getByRole("dialog", { name: /陆研发/ })
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByRole("button", { name: "删除" })).toHaveCount(0)
+  await expect(
+    drawer.getByRole("button", { name: "设置本周负荷" }),
+  ).toHaveCount(0)
+  await expect(drawer.getByText("加载失败")).toHaveCount(0)
+
+  // 2. open 模式下 /employees 下拉可见研发部，进入跨部门详情页无 ProfileError 且无编辑按钮
+  await openAsManager("/employees")
+  const empDeptSelect = page.getByRole("combobox", { name: "部门筛选" })
+  await empDeptSelect.click()
+  await expect(page.getByRole("option", { name: "研发部" })).toBeVisible()
+  await page.getByRole("option", { name: "研发部" }).click()
+  const r1Link = page.getByRole("link", { name: "陆研发" }).first()
+  await expect(r1Link).toBeVisible()
+  await r1Link.click()
+  await expect(page).toHaveURL(new RegExp(`/employees/${otherEmp.id}`))
+  await expect(page.getByRole("heading", { name: "陆研发" })).toBeVisible()
+  await expect(page.getByText("负责核心服务开发")).toBeVisible()
+  await expect(page.getByText("加载失败")).toHaveCount(0)
+  expect(failed404).toEqual([])
+
+  // 3. 切回 department_scoped 后恢复仅本部门下拉与外部脱敏锁行
+  expect(
+    (
+      await request.put(`${base}/collab/settings`, {
+        headers,
+        data: {
+          visibility_mode: "department_scoped",
+          approval_mode: "manager_routed",
+        },
+      })
+    ).ok(),
+  ).toBeTruthy()
+  await openAsManager("/capacity?tab=team")
+  await expect(page.getByText("陆研发")).toHaveCount(0)
+  await expect(page.getByText("研发部")).toBeVisible()
+  await page.locator("#capacity-department").click()
+  await expect(page.getByRole("option", { name: "研发部" })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+
+  await openAsManager("/employees")
+  await page.getByRole("combobox", { name: "部门筛选" }).click()
+  await expect(page.getByRole("option", { name: "研发部" })).toHaveCount(0)
+})

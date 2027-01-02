@@ -445,3 +445,256 @@ def test_employee_and_profile_department_scoped_vs_not_found(
             dept.name if dept else None,
         ):
             assert not pii or pii not in surface
+
+
+@pytest.mark.parametrize("visibility_mode", ["open", "department_scoped"])
+@pytest.mark.parametrize("role", ["admin", "manager", "employee"])
+def test_visibility_mode_role_target_matrix_nere4015(
+    demo: tuple,
+    db: Session,
+    client: TestClient,
+    visibility_mode: str,
+    role: str,
+) -> None:
+    """NERE-4015 C3/C6/C7/C8/C10: full (role x mode x target) visibility & redaction matrix."""
+    from app.domains.capability.models import CapabilityDefinition
+    from app.domains.change_request.models import (
+        ChangeItem,
+        ChangeOp,
+        ProfileChangeRequest,
+        RequestOrigin,
+        RequestStatus,
+    )
+    from app.domains.evidence.models import Visibility
+    from app.domains.org.models import Department, EmploymentStatus
+    from app.domains.profile.models import (
+        AssessmentStatus,
+        ClaimEvidence,
+        EvidenceRelation,
+    )
+
+    url, employees, auth = demo
+    org_id = employees["E01"].org_id
+    active_own = employees["E02"]
+    active_other = employees["E05"]
+    assert active_other.department_id != employees["E01"].department_id
+
+    # Create an INACTIVE employee in another department (C7)
+    inactive_other = Employee(
+        org_id=org_id,
+        department_id=active_other.department_id,
+        display_name="合成离职跨部门员工",
+        employee_code="E999-OFF",
+        work_email="offboarded-other@demo.example.com",
+        employment_status=EmploymentStatus.INACTIVE,
+    )
+    db.add(inactive_other)
+    db.flush()
+
+    # Attach a RESTRICTED evidence + pending change request on active_other (C3)
+    restricted_ev, _ = append_evidence(
+        session=db,
+        org_id=org_id,
+        subject_employee_id=active_other.id,
+        kind=EvidenceKind.SELF_REPORT,
+        source="self_report",
+        source_ref=f"restricted-{uuid4()}",
+        title="绝密自述原文标题",
+        content={"text": "绝密自述正文"},
+        visibility=Visibility.RESTRICTED,
+        provenance={"source": "self_report"},
+    )
+    cap = db.exec(
+        select(CapabilityDefinition).where(CapabilityDefinition.org_id == org_id)
+    ).first()
+    assert cap is not None
+    claim = db.exec(
+        select(ProfileClaim).where(
+            ProfileClaim.org_id == org_id,
+            ProfileClaim.subject_employee_id == active_other.id,
+        )
+    ).first()
+    if claim is None:
+        claim = ProfileClaim(
+            org_id=org_id,
+            subject_employee_id=active_other.id,
+            capability_definition_id=cap.id,
+            statement="合成跨部门能力陈述",
+            assessment_status=AssessmentStatus.CONFIRMED,
+            generated_by="manual",
+        )
+        db.add(claim)
+        db.flush()
+    db.add(
+        ClaimEvidence(
+            org_id=org_id,
+            claim_id=claim.id,
+            evidence_id=restricted_ev.id,
+            relation=EvidenceRelation.SUPPORTS,
+        )
+    )
+    pending_req = ProfileChangeRequest(
+        org_id=org_id,
+        subject_employee_id=active_other.id,
+        origin=RequestOrigin.MANUAL,
+        status=RequestStatus.PENDING_REVIEW,
+        author={"actor_type": "user"},
+    )
+    db.add(pending_req)
+    db.flush()
+    db.add(
+        ChangeItem(
+            org_id=org_id,
+            request_id=pending_req.id,
+            position=0,
+            capability_definition_id=claim.capability_definition_id,
+            target_claim_id=claim.id,
+            op=ChangeOp.MODIFY,
+            after={"statement": "待审私密陈述"},
+        )
+    )
+    db.commit()
+
+    # Configure capacity enabled + target visibility_mode
+    assert (
+        client.put(
+            f"{url}/capacity-settings", headers=auth["admin"], json={"enabled": True}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            f"{url}/collab/settings",
+            headers=auth["admin"],
+            json={
+                "visibility_mode": visibility_mode,
+                "approval_mode": "manager_routed",
+            },
+        ).status_code
+        == 200
+    )
+
+    is_open = visibility_mode == "open"
+    all_depts = {
+        str(d.id)
+        for d in db.exec(select(Department).where(Department.org_id == org_id)).all()
+    }
+
+    # 1. /employees list
+    list_res = client.get(f"{url}/employees", headers=auth[role])
+    assert list_res.status_code == 200
+    listed_ids = {r["id"] for r in list_res.json()["data"]}
+    if role == "admin":
+        assert {str(active_own.id), str(active_other.id), str(inactive_other.id)} <= (
+            listed_ids
+        )
+    elif role == "manager":
+        assert str(active_own.id) in listed_ids
+        assert (str(active_other.id) in listed_ids) is is_open
+        assert str(inactive_other.id) not in listed_ids
+    else:
+        assert listed_ids == {str(active_own.id)}
+
+    # 2. /employees/{target} and /employees/{target}/profile
+    expectations = {
+        ("admin", "active_own"): 200,
+        ("admin", "active_other"): 200,
+        ("admin", "inactive_other"): 200,
+        ("manager", "active_own"): 200,
+        ("manager", "active_other"): 200 if is_open else 403,
+        ("manager", "inactive_other"): 403,
+        ("employee", "active_own"): 200,
+        ("employee", "active_other"): 403,
+        ("employee", "inactive_other"): 403,
+    }
+    targets = {
+        "active_own": active_own,
+        "active_other": active_other,
+        "inactive_other": inactive_other,
+    }
+    for key, target in targets.items():
+        expected = expectations[(role, key)]
+        for suffix in ("", "/profile"):
+            resp = client.get(
+                f"{url}/employees/{target.id}{suffix}", headers=auth[role]
+            )
+            assert resp.status_code == expected, (
+                f"{role}/{visibility_mode}/{key}{suffix} -> {resp.status_code}"
+            )
+            if expected == 403:
+                assert resp.json()["detail"]["code"] == "department_scoped"
+                assert target.display_name not in resp.text
+                if target.employee_code:
+                    assert target.employee_code not in resp.text
+            elif role == "manager" and key == "active_other" and suffix == "/profile":
+                body = resp.json()
+                assert "绝密自述原文标题" not in resp.text
+                assert "待审私密陈述" not in resp.text
+                for item in body["items"]:
+                    assert item["pending_change"] is None
+                    assert item["latest_review"] is None
+                    if item["claim"]:
+                        for ev in item["claim"]["evidence"]:
+                            if ev["evidence_id"] == str(restricted_ev.id):
+                                assert ev["redacted"] is True
+
+    # C3: sensitive endpoints remain 404 for manager on cross-dept employee even in open mode
+    if role == "manager" and is_open:
+        for suffix in ("change-requests", "evidence"):
+            assert (
+                client.get(
+                    f"{url}/employees/{active_other.id}/{suffix}",
+                    headers=auth["manager"],
+                ).status_code
+                == 404
+            )
+
+    # 3. /org-chart & /coverage
+    org_chart_res = client.get(f"{url}/org-chart", headers=auth[role])
+    coverage_res = client.get(f"{url}/coverage", headers=auth[role])
+    if role == "employee":
+        assert org_chart_res.status_code == 403
+        assert coverage_res.status_code == 403
+        assert (
+            client.get(
+                f"{url}/capacity/workloads", headers=auth["employee"]
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                f"{url}/people-search",
+                params={"capability_key": cap.key},
+                headers=auth["employee"],
+            ).status_code
+            == 403
+        )
+    else:
+        assert org_chart_res.status_code == 200
+        assert coverage_res.status_code == 200
+        chart_people = {p["id"] for p in org_chart_res.json()["people"]}
+        chart_depts = {d["id"] for d in org_chart_res.json()["departments"]}
+        cov_depts = {d["department_id"] for d in coverage_res.json()["departments"]}
+        assert str(inactive_other.id) not in chart_people
+        if role == "admin" or is_open:
+            assert str(active_other.id) in chart_people
+            assert all_depts <= chart_depts
+            assert all_depts <= cov_depts
+        else:
+            assert str(active_other.id) not in chart_people
+            assert str(active_other.department_id) not in chart_depts
+            assert str(active_other.department_id) not in cov_depts
+        if role == "manager":
+            assert coverage_res.json()["jira_sync_failure"] is None
+
+    # C10: Cross-tenant foreign user always receives 404 with 0 PII
+    if role == "manager" and is_open:
+        for path in (
+            f"{url}/employees/{active_other.id}",
+            f"{url}/employees/{active_other.id}/profile",
+            f"{url}/org-chart",
+            f"{url}/coverage",
+        ):
+            f_resp = client.get(path, headers=auth["foreign"])
+            assert f_resp.status_code == 404
+            assert active_other.display_name not in f_resp.text

@@ -81,18 +81,6 @@ function EmployeeDetails() {
   const [editing, setEditing] = useState<EditorSelection | null>(null)
   const [choosing, setChoosing] = useState<ProfileItem | null>(null)
   const [directEditing, setDirectEditing] = useState<ProfileItem | null>(null)
-  const requests = useQuery({
-    queryKey: ["change-requests", org?.id, employeeId],
-    queryFn: async () =>
-      (
-        await ChangeRequestsService.readChangeRequests({
-          path: { org_id: org!.id, employee_id: employeeId },
-          query: { status: "all" },
-        })
-      ).data,
-    enabled: !!org,
-    retry: false,
-  })
   const query = useQuery({
     queryKey: ["profile", org?.id, employeeId],
     queryFn: async () =>
@@ -102,6 +90,23 @@ function EmployeeDetails() {
         })
       ).data,
     enabled: !!org,
+    retry: false,
+  })
+  const subjectDeptId = query.data?.employee.department?.id
+  const canViewRequests =
+    isAdmin ||
+    ownEmployeeId === employeeId ||
+    (!!subjectDeptId && managedDepartmentIds.includes(subjectDeptId))
+  const requests = useQuery({
+    queryKey: ["change-requests", org?.id, employeeId],
+    queryFn: async () =>
+      (
+        await ChangeRequestsService.readChangeRequests({
+          path: { org_id: org!.id, employee_id: employeeId },
+          query: { status: "all" },
+        })
+      ).data,
+    enabled: !!org && canViewRequests,
     retry: false,
   })
   useEffect(() => {
@@ -324,23 +329,24 @@ function EmployeeDetails() {
         }
       >
         {isAdmin && canEditOwn && <AutoDraftSetting orgId={org.id} />}
-        {requests.isPending ? (
-          <ProfileLoading />
-        ) : requests.isError ? (
-          <ProfileError retry={() => requests.refetch()} />
-        ) : (
-          <ChangeRequestCard
-            requests={requests.data.data}
-            focusedRequest={focusedRequest}
-            compact={!isAdmin}
-            profileItems={query.data.items}
-            employeeId={employeeId}
-            isOwner={canEditOwn}
-            onEvidence={setEvidenceId}
-            orgId={org.id}
-            onEdit={setEditing}
-          />
-        )}
+        {canViewRequests &&
+          (requests.isPending ? (
+            <ProfileLoading />
+          ) : requests.isError ? (
+            <ProfileError retry={() => requests.refetch()} />
+          ) : (
+            <ChangeRequestCard
+              requests={requests.data.data}
+              focusedRequest={focusedRequest}
+              compact={!isAdmin}
+              profileItems={query.data.items}
+              employeeId={employeeId}
+              isOwner={canEditOwn}
+              onEvidence={setEvidenceId}
+              orgId={org.id}
+              onEdit={setEditing}
+            />
+          ))}
         {!query.data.latest_published &&
           !query.data.items.some((item) => item.claim) && (
             <section

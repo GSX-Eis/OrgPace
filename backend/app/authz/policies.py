@@ -1,14 +1,37 @@
+from collections.abc import Callable
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, true
 from sqlalchemy.sql.elements import ColumnElement
-from sqlmodel import col
+from sqlmodel import Session, SQLModel, col, select
 
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
 from app.domains.evidence.models import Visibility
 from app.domains.org.models import Employee, EmploymentStatus
+
+type OrgVisibilityOpenChecker = Callable[[Session, UUID], bool]
+_org_visibility_open_checker: OrgVisibilityOpenChecker | None = None
+
+
+def register_org_visibility_open_checker(
+    checker: OrgVisibilityOpenChecker,
+) -> None:
+    global _org_visibility_open_checker
+    _org_visibility_open_checker = checker
+
+
+def is_org_visibility_open(session: Session, org_id: UUID) -> bool:
+    if _org_visibility_open_checker is not None:
+        return _org_visibility_open_checker(session, org_id)
+    table = SQLModel.metadata.tables.get("capacity_setting")
+    if table is None:
+        return False
+    mode = session.execute(
+        select(table.c.visibility_mode).where(table.c.org_id == org_id)
+    ).scalar_one_or_none()
+    return mode == "open"
 
 
 class OrgAdminRequired(HTTPException):
@@ -43,6 +66,42 @@ def employee_scope_clause(p: Principal) -> ColumnElement[bool]:
         )
     )
     return and_(col(Employee.org_id) == p.org_id, scope)
+
+
+def _uses_open_visibility(p: Principal) -> bool:
+    return (
+        bool(p.managed_department_ids)
+        and not p.is_org_admin
+        and p.actor_type != ActorKind.SYSTEM_WORKER
+    )
+
+
+def is_visibility_open_for(session: Session, principal: Principal) -> bool:
+    return _uses_open_visibility(principal) and is_org_visibility_open(
+        session, principal.org_id
+    )
+
+
+def can_read_employee(
+    p: Principal, employee: Employee, *, visibility_open: bool = False
+) -> bool:
+    if visibility_open and _uses_open_visibility(p):
+        return (
+            p.org_id == employee.org_id
+            and employee.employment_status == EmploymentStatus.ACTIVE
+        )
+    return can_view_employee(p, employee)
+
+
+def readable_employee_scope_clause(
+    p: Principal, *, visibility_open: bool = False
+) -> ColumnElement[bool]:
+    if visibility_open and _uses_open_visibility(p):
+        return and_(
+            col(Employee.org_id) == p.org_id,
+            col(Employee.employment_status) == EmploymentStatus.ACTIVE,
+        )
+    return employee_scope_clause(p)
 
 
 def can_view_evidence_content(

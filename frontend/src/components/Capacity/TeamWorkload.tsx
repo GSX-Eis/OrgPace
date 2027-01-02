@@ -145,6 +145,8 @@ export function TeamWorkload({
     queryKey: capacityKeys.workloadTeam(orgId),
     queryFn: () => list(),
   })
+  const isSelectedDepartmentManaged =
+    department === "all" || managedDepartmentIds.includes(department)
   const canCarryOver = !isAdmin && !!managedDepartmentIds.length
   const canRefreshForecasts = isAdmin || !!managedDepartmentIds.length
   const isCarryOverMutating =
@@ -170,7 +172,7 @@ export function TeamWorkload({
   })
   const carryOverPreview = useQuery({
     queryKey: capacityKeys.carryOverPreview(orgId, department),
-    enabled: canCarryOver,
+    enabled: canCarryOver && isSelectedDepartmentManaged,
     queryFn: async () =>
       (
         await CapacityService.previewCapacityCarryOver({
@@ -534,8 +536,15 @@ export function TeamWorkload({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={refreshForecast.isPending || isCarryOverMutating}
-                  onClick={() => refreshForecast.mutate()}
+                  disabled={
+                    refreshForecast.isPending ||
+                    isCarryOverMutating ||
+                    (!isAdmin && !isSelectedDepartmentManaged)
+                  }
+                  onClick={() => {
+                    if (isAdmin || isSelectedDepartmentManaged)
+                      refreshForecast.mutate()
+                  }}
                 >
                   <RefreshCw aria-hidden="true" />
                   <span>

@@ -1301,3 +1301,356 @@ def test_department_scoped_redacted_summaries_zero_leak_nere2693(
         assert emp.display_name not in redacted_raw
         if emp.display_name not in vis_names:
             assert emp.display_name not in raw
+
+
+def test_open_visibility_workloads_unavailability_write_guards_and_query_count_nere4015(
+    capacity: tuple,
+    client: TestClient,
+    db: Session,
+) -> None:
+    """NERE-4015 C1/C2/C5/C8/C10/C12: open-mode cross-dept read, strict write blocks, and O(1) SQL."""
+    from sqlalchemy import event
+
+    from app.authz.deps import get_org_principal
+    from app.core.db import engine
+    from app.domains import scheduling_core as sc
+    from app.domains.admin.coverage import read_coverage
+    from app.domains.capacity.models import CapacityUnavailability, VisibilityMode
+    from app.domains.capacity.workload_views import list_workloads
+    from app.domains.collab.policy import ApprovalPolicy, ApprovalRole
+    from app.domains.org.models import Department, EmploymentStatus
+    from app.domains.org.service import list_employees
+    from app.models import User
+
+    url, employees, auth = capacity
+    enable(client, capacity)
+    org_id = employees["E01"].org_id
+    other_emp = employees["E05"]
+    assert other_emp.department_id != employees["E01"].department_id
+
+    # Switch to visibility_mode=open
+    res = client.put(
+        f"{url}/collab/settings",
+        headers=auth["admin"],
+        json={"visibility_mode": "open", "approval_mode": "manager_routed"},
+    )
+    assert res.status_code == 200, res.text
+
+    # C1: GET /capacity/workloads (all + cross-dept filter) returns 200 with empty redacted summaries
+    all_res = client.get(f"{url}/capacity/workloads", headers=auth["manager"])
+    assert all_res.status_code == 200, all_res.text
+    all_body = all_res.json()
+    assert all_body["redacted_department_summaries"] == []
+    all_ids = {r["employee_id"] for r in all_body["data"]}
+    assert str(employees["E02"].id) in all_ids
+    assert str(other_emp.id) in all_ids
+
+    dept_res = client.get(
+        f"{url}/capacity/workloads",
+        params={"department_id": str(other_emp.department_id)},
+        headers=auth["manager"],
+    )
+    assert dept_res.status_code == 200, dept_res.text
+    dept_ids = {r["employee_id"] for r in dept_res.json()["data"]}
+    assert str(other_emp.id) in dept_ids
+    assert str(employees["E02"].id) not in dept_ids
+
+    # C2: Cross-dept unavailability read returns 200 with can_delete=False
+    week = week_start(utc_now().astimezone(ZoneInfo("Asia/Shanghai")).date())
+    other_headers = headers(db, other_emp)
+    created_unavail = client.post(
+        f"{url}/capacity/unavailability",
+        headers=other_headers,
+        json={
+            "employee_id": str(other_emp.id),
+            "start_date": week.isoformat(),
+            "end_date": (week + timedelta(days=1)).isoformat(),
+        },
+    )
+    assert created_unavail.status_code == 200, created_unavail.text
+    unavail_id = created_unavail.json()["id"]
+
+    unavail_res = client.get(
+        f"{url}/capacity/unavailability",
+        params={
+            "employee_id": str(other_emp.id),
+            "from": week.isoformat(),
+            "to": (week + timedelta(days=6)).isoformat(),
+        },
+        headers=auth["manager"],
+    )
+    assert unavail_res.status_code == 200, unavail_res.text
+    items = unavail_res.json()["data"]
+    assert len(items) == 1 and items[0]["id"] == unavail_id
+    assert all(item["can_delete"] is False for item in items)
+
+    # C5: All cross-dept write paths remain strictly blocked (403/404) with zero DB mutation
+    before_weeks = db.exec(
+        select(CapacityWeek).where(
+            CapacityWeek.org_id == org_id, CapacityWeek.employee_id == other_emp.id
+        )
+    ).all()
+    before_forecasts = db.exec(
+        select(CapacityWeekForecast).where(
+            CapacityWeekForecast.org_id == org_id,
+            CapacityWeekForecast.employee_id == other_emp.id,
+        )
+    ).all()
+    before_unavails = db.exec(
+        select(CapacityUnavailability).where(
+            CapacityUnavailability.org_id == org_id,
+            CapacityUnavailability.employee_id == other_emp.id,
+        )
+    ).all()
+
+    write_probes = [
+        ("put", f"{url}/capacity/weeks", week_body(other_emp.id, 60), None),
+        (
+            "get",
+            f"{url}/capacity/weeks/carry-over/preview",
+            None,
+            {"department_id": str(other_emp.department_id)},
+        ),
+        (
+            "post",
+            f"{url}/capacity/weeks/carry-over",
+            {
+                "items": [
+                    {
+                        "employee_id": str(other_emp.id),
+                        "baseline_week_start": week.isoformat(),
+                        "week_start": (week + timedelta(weeks=1)).isoformat(),
+                        "other_percent": 50,
+                    }
+                ]
+            },
+            None,
+        ),
+        (
+            "post",
+            f"{url}/capacity/unavailability",
+            {
+                "employee_id": str(other_emp.id),
+                "start_date": (week + timedelta(days=2)).isoformat(),
+                "end_date": (week + timedelta(days=2)).isoformat(),
+            },
+            None,
+        ),
+        ("delete", f"{url}/capacity/unavailability/{unavail_id}", None, None),
+        (
+            "put",
+            f"{url}/capacity/forecasts",
+            {
+                "employee_id": str(other_emp.id),
+                "start_week": week.isoformat(),
+                "end_week": week.isoformat(),
+                "forecast_other_percent": 50,
+            },
+            None,
+        ),
+        (
+            "delete",
+            f"{url}/capacity/forecasts",
+            None,
+            {
+                "employee_id": str(other_emp.id),
+                "start_week": week.isoformat(),
+                "end_week": week.isoformat(),
+            },
+        ),
+        (
+            "post",
+            f"{url}/capacity/forecasts/refresh",
+            None,
+            {"department_id": str(other_emp.department_id)},
+        ),
+        (
+            "post",
+            f"{url}/employees/{other_emp.id}/profile/direct-edits",
+            {
+                "base_revision": None,
+                "items": [
+                    {
+                        "op": "add",
+                        "capability_key": "backend_api",
+                        "statement": "越权写入",
+                    }
+                ],
+            },
+            None,
+        ),
+    ]
+    for method, path, body, params in write_probes:
+        resp = client.request(
+            method, path, headers=auth["manager"], json=body, params=params
+        )
+        assert resp.status_code in (403, 404), (
+            f"{method} {path} unexpectedly returned {resp.status_code}: {resp.text}"
+        )
+
+    db.expire_all()
+    assert len(
+        db.exec(
+            select(CapacityWeek).where(
+                CapacityWeek.org_id == org_id,
+                CapacityWeek.employee_id == other_emp.id,
+            )
+        ).all()
+    ) == len(before_weeks)
+    assert len(
+        db.exec(
+            select(CapacityWeekForecast).where(
+                CapacityWeekForecast.org_id == org_id,
+                CapacityWeekForecast.employee_id == other_emp.id,
+            )
+        ).all()
+    ) == len(before_forecasts)
+    assert len(
+        db.exec(
+            select(CapacityUnavailability).where(
+                CapacityUnavailability.org_id == org_id,
+                CapacityUnavailability.employee_id == other_emp.id,
+            )
+        ).all()
+    ) == len(before_unavails)
+
+    # Cross-dept collab approval plan still requires manager_of_person + self_consent dual-sign
+    mgr_user = db.exec(
+        select(User).where(User.email == "manager.platform@demo.example.com")
+    ).one()
+    mgr_principal = get_org_principal(org_id, mgr_user, db)
+    work_end = week + timedelta(days=4)
+    patch = sc.GraphPatch(
+        ops=(
+            sc.UpsertCommitment(
+                commitment=sc.CommitmentEdge(
+                    commitment_id="c-cross",
+                    work_id="w-cross",
+                    person_id=str(other_emp.id),
+                    allocation_percent=20,
+                    start_date=week,
+                    end_date=work_end,
+                )
+            ),
+        )
+    )
+    plan = ApprovalPolicy.resolve_required_approvals(
+        db,
+        org_id=org_id,
+        mode=ApprovalMode.MANAGER_ROUTED,
+        proposer=mgr_principal,
+        goal_owner_user_id=mgr_user.id,
+        goal_window=(week, work_end),
+        graph=sc.WorldGraph(),
+        patch=patch,
+    )
+    assert plan.can_direct_commit is False
+    roles_required = {req.approval_role for req in plan.required_approvals}
+    assert {ApprovalRole.MANAGER_OF_PERSON, ApprovalRole.SELF_CONSENT} <= roles_required
+
+    # C10: Cross-tenant queries remain 404 with 0 PII
+    for path, params in (
+        (f"{url}/capacity/workloads", None),
+        (
+            f"{url}/capacity/unavailability",
+            {
+                "employee_id": str(other_emp.id),
+                "from": week.isoformat(),
+                "to": (week + timedelta(days=6)).isoformat(),
+            },
+        ),
+    ):
+        foreign_resp = client.get(path, params=params, headers=auth["foreign"])
+        assert foreign_resp.status_code == 404
+        assert other_emp.display_name not in foreign_resp.text
+
+    # C12: O(1) SQL query count invariance for list_workloads / list_employees / read_coverage
+    def count_sql(fn: object) -> int:
+        queries: list[str] = []
+
+        def listener(*args: object) -> None:
+            queries.append(str(args[2]))
+
+        with Session(engine) as fresh:
+            event.listen(engine, "before_cursor_execute", listener)
+            try:
+                fn(fresh)  # type: ignore[operator]
+            finally:
+                event.remove(engine, "before_cursor_execute", listener)
+        return len(queries)
+
+    before_counts = {
+        "workloads": count_sql(lambda s: list_workloads(mgr_principal, s)),
+        "employees": count_sql(
+            lambda s: list_employees(
+                s, mgr_principal, department_id=None, q=None, skip=0, limit=100
+            )
+        ),
+        "coverage": count_sql(lambda s: read_coverage(s, mgr_principal)),
+    }
+    extra_dept = Department(org_id=org_id, name="合成压测跨部门")
+    db.add(extra_dept)
+    db.flush()
+    db.add_all(
+        [
+            Employee(
+                org_id=org_id,
+                department_id=extra_dept.id,
+                display_name=f"合成压测员工 {idx}",
+                employment_status=EmploymentStatus.ACTIVE,
+            )
+            for idx in range(25)
+        ]
+    )
+    db.commit()
+    after_counts = {
+        "workloads": count_sql(lambda s: list_workloads(mgr_principal, s)),
+        "employees": count_sql(
+            lambda s: list_employees(
+                s, mgr_principal, department_id=None, q=None, skip=0, limit=100
+            )
+        ),
+        "coverage": count_sql(lambda s: read_coverage(s, mgr_principal)),
+    }
+    assert after_counts == before_counts
+
+    # C8: Switch back to department_scoped restores full privacy isolation
+    res = client.put(
+        f"{url}/collab/settings",
+        headers=auth["admin"],
+        json={
+            "visibility_mode": VisibilityMode.DEPARTMENT_SCOPED.value,
+            "approval_mode": "manager_routed",
+        },
+    )
+    assert res.status_code == 200, res.text
+    scoped_res = client.get(f"{url}/capacity/workloads", headers=auth["manager"])
+    assert scoped_res.status_code == 200
+    scoped_body = scoped_res.json()
+    assert str(other_emp.id) not in {r["employee_id"] for r in scoped_body["data"]}
+    assert scoped_body["redacted_department_summaries"]
+    assert str(other_emp.id) not in scoped_res.text
+    assert "合成压测员工" not in scoped_res.text
+    assert other_emp.display_name not in str(
+        scoped_body["redacted_department_summaries"]
+    )
+    assert (
+        client.get(
+            f"{url}/capacity/workloads",
+            params={"department_id": str(other_emp.department_id)},
+            headers=auth["manager"],
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(
+            f"{url}/capacity/unavailability",
+            params={
+                "employee_id": str(other_emp.id),
+                "from": week.isoformat(),
+                "to": (week + timedelta(days=6)).isoformat(),
+            },
+            headers=auth["manager"],
+        ).status_code
+        == 404
+    )

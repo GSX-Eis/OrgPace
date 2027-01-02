@@ -6,7 +6,10 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
-from app.authz.policies import employee_scope_clause
+from app.authz.policies import (
+    is_visibility_open_for,
+    readable_employee_scope_clause,
+)
 from app.authz.principal import Principal
 from app.domains.admin.overview import REVIEW_BACKLOG_DAYS
 from app.domains.base import utc_now
@@ -77,9 +80,10 @@ def read_coverage(session: Session, principal: Principal) -> CoveragePublic:
     if not principal.is_org_admin and not principal.managed_department_ids:
         raise CoverageForbidden()
     org_id, now = principal.org_id, utc_now()
+    vis_open = is_visibility_open_for(session, principal)
     employees = session.exec(
         select(Employee).where(
-            employee_scope_clause(principal),
+            readable_employee_scope_clause(principal, visibility_open=vis_open),
             Employee.employment_status == EmploymentStatus.ACTIVE,
         )
     ).all()
@@ -98,7 +102,7 @@ def read_coverage(session: Session, principal: Principal) -> CoveragePublic:
         .where(
             Department.org_id == org_id,
             True
-            if principal.is_org_admin
+            if principal.is_org_admin or vis_open
             else col(Department.id).in_(
                 principal.managed_department_ids
                 | {e.department_id for e in employees if e.department_id}

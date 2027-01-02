@@ -904,6 +904,173 @@ equal(find(invalid, (n) => n.props.type === "submit")[0].props.disabled, true)
 find(invalid, (n) => n.type === "form")[0].props.onSubmit({ preventDefault() {} })
 deepEqual(windowChanges, [])
 `
+const PROBE_E = `${MOCKS}
+const W5 = "2027-01-04"
+const wk = { week_start: W5, capacity_percent: 100, other_percent: 40, platform_percent: 0, hold_percent: 0, holds: [], status: "confirmed" }
+const rows = [
+  { employee_id: "e-own", employee_name: "Own", department_id: "dept-own", department_name: "OwnDept", department_path: ["OwnDept"], weeks: [wk], assignments: [], holds: [], unavailabilities: [] },
+  { employee_id: "e-other", employee_name: "Other", department_id: "dept-other", department_name: "OtherDept", department_path: ["OtherDept"], weeks: [wk], assignments: [], holds: [], unavailabilities: [] },
+]
+let selectedDept = "dept-other"
+let carryEnabled
+let refreshCalls = 0
+mock.module("react", () => ({
+  ...R,
+  useCallback: (fn) => fn,
+  useMemo: (fn) => fn(),
+  useRef: (current) => ({ current }),
+  useState: (v) => {
+    const init = typeof v === "function" ? v() : v
+    return [init === "all" ? selectedDept : init, (next) => { if (typeof next === "string") selectedDept = next }]
+  },
+}))
+mock.module("@tanstack/react-query", () => ({
+  ...Q,
+  useQueryClient: () => ({}),
+  useIsMutating: () => 0,
+  useMutation: () => ({ isPending: false, mutate: () => { refreshCalls++ } }),
+  useQuery: (o) => {
+    if (o.queryKey[2] === "carry-over-preview") {
+      carryEnabled = o.enabled
+      return { data: undefined, isFetching: false }
+    }
+    if (o.queryKey[2] === "team") return { data: { data: rows, redacted_department_summaries: [] }, isPending: false, isError: false, isFetching: false }
+    return { data: undefined, isPending: false, isError: false }
+  },
+}))
+mock.module("@/hooks/useOrg", () => ({
+  useOrg: () => ({ employeeId: "mgr", managedDepartmentIds: ["dept-own"], roles: ["dept_manager"] }),
+}))
+const { TeamWorkload } = await import("./src/components/Capacity/TeamWorkload")
+const tree = TeamWorkload({ orgId: "org" })
+// Selecting an unmanaged department disables carry-over preview and refreshForecast button.
+equal(carryEnabled, false)
+const refreshBtns = find(tree, (n) => find(n, (c) => c.props?.children === "capacity.team.refreshBtn").length > 0 && typeof n.props?.onClick === "function")
+equal(refreshBtns.length, 1)
+equal(refreshBtns[0].props.disabled, true)
+const gantt = find(tree, (n) => n.type.name === "TeamWorkloadGantt")[0].props
+equal(gantt.canEdit(rows[0]), true)
+equal(gantt.canEdit(rows[1]), false)
+// Selecting a managed department re-enables carry-over preview and refreshForecast button.
+selectedDept = "dept-own"
+const treeOwn = TeamWorkload({ orgId: "org" })
+equal(carryEnabled, true)
+const refreshBtnsOwn = find(treeOwn, (n) => find(n, (c) => c.props?.children === "capacity.team.refreshBtn").length > 0 && typeof n.props?.onClick === "function")
+equal(refreshBtnsOwn[0].props.disabled, false)
+equal(refreshCalls, 0)
+`
+const PROBE_F = `${MOCKS}
+import * as Router from "@tanstack/react-router"
+let visResponse = { data: { visibility_mode: "open" }, isPending: false, isError: false }
+let profileDeptId = "dept-other"
+let changeRequestsEnabled = null
+mock.module("react", () => ({
+  ...R,
+  useEffect: () => {},
+  useCallback: (fn) => fn,
+  useMemo: (fn) => fn(),
+  useRef: (current) => ({ current }),
+  useState: (v) => [typeof v === "function" ? v() : v, () => {}],
+}))
+mock.module("@tanstack/react-router", () => ({
+  ...Router,
+  createFileRoute: () => (opts) => ({
+    options: opts,
+    useSearch: () => ({}),
+    useParams: () => ({ employeeId: "emp-target" }),
+    useNavigate: () => () => {},
+  }),
+  Link: ({ children, ...props }) => R.createElement("a", props, children),
+}))
+mock.module("@tanstack/react-query", () => ({
+  ...Q,
+  useQueryClient: () => ({ isFetching: () => 0, invalidateQueries: () => {} }),
+  useIsFetching: () => 0,
+  useQuery: (o) => {
+    const k = o.queryKey[0]
+    if (k === "collab") return visResponse
+    if (k === "departments")
+      return {
+        data: {
+          data: [
+            { id: "dept-own", name: "OwnDept" },
+            { id: "dept-other", name: "OtherDept" },
+          ],
+        },
+        isError: false,
+      }
+    if (k === "employees") return { data: { data: [], count: 0 }, isPending: false, isError: false }
+    if (k === "profile")
+      return {
+        isPending: false,
+        isError: false,
+        isSuccess: true,
+        data: {
+          employee: {
+            id: "emp-target",
+            display_name: "Target",
+            employment_status: "active",
+            department: { id: profileDeptId, name: "Dept" },
+            progress: {},
+          },
+          schema_version: { id: "sv1" },
+          latest_published: null,
+          items: [],
+          department_capabilities_configured: false,
+        },
+      }
+    if (k === "change-requests") {
+      changeRequestsEnabled = o.enabled
+      return {
+        isPending: false,
+        isError: true,
+        error: new Error("404"),
+        data: { data: [] },
+      }
+    }
+    return { data: undefined, isPending: false, isError: false }
+  },
+}))
+mock.module("@/hooks/useOrg", () => ({
+  useOrg: () => ({
+    org: { id: "org-1", employee_fields: [] },
+    roles: ["dept_manager"],
+    employeeId: "emp-mgr",
+    managedDepartmentIds: ["dept-own"],
+  }),
+}))
+const employeesIndex = await import("./src/routes/_layout/employees.index")
+const EmployeesPage = employeesIndex.Route.options.component
+const renderOptions = () => {
+  const page = EmployeesPage()
+  const list = page.type(page.props)
+  return find(list, (n) => typeof n.props?.value === "string" && n.props.value.startsWith("dept-")).map((n) => n.props.value)
+}
+deepEqual(renderOptions(), ["dept-own", "dept-other"])
+visResponse = { data: { visibility_mode: "department_scoped" }, isPending: false, isError: false }
+deepEqual(renderOptions(), ["dept-own"])
+visResponse = { data: undefined, isPending: true, isError: false }
+deepEqual(renderOptions(), ["dept-own"])
+visResponse = { data: undefined, isPending: false, isError: true }
+deepEqual(renderOptions(), ["dept-own"])
+
+const employeeDetail = await import("./src/routes/_layout/employees.$employeeId")
+const EmployeePage = employeeDetail.Route.options.component
+const renderDetail = () => {
+  const page = EmployeePage()
+  return page.type(page.props)
+}
+// Cross-dept employee: change-requests disabled and no ProfileError rendered even if query errors.
+profileDeptId = "dept-other"
+const crossTree = renderDetail()
+equal(changeRequestsEnabled, false)
+equal(find(crossTree, (n) => n.type?.name === "ProfileError").length, 0)
+equal(find(crossTree, (n) => n.type?.name === "ChangeRequestCard").length, 0)
+// Managed-dept employee: change-requests enabled.
+profileDeptId = "dept-own"
+renderDetail()
+equal(changeRequestsEnabled, true)
+`
 const frontendDir = fileURLToPath(new URL("../../../", import.meta.url))
 for (const [name, script] of [
   ["waits for both carry-over queries", PROBE_A],
@@ -918,6 +1085,14 @@ for (const [name, script] of [
   [
     "NERE-2883 C8/C9/C10 overload filter hides external rows, explains empty results, ignores stale lock",
     PROBE_D,
+  ],
+  [
+    "NERE-4015 C11 unmanaged department selection gates carry-over preview, refresh button, and cross-dept edit",
+    PROBE_E,
+  ],
+  [
+    "NERE-4015 C11 employees index department options fail-closed and cross-dept profile detail skips change-requests",
+    PROBE_F,
   ],
 ] as const) {
   test(name, () => {

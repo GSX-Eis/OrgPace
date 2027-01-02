@@ -5,7 +5,11 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlmodel import Session, col, select
 
-from app.authz.policies import can_view_employee, employee_scope_clause
+from app.authz.policies import (
+    can_view_employee,
+    is_visibility_open_for,
+    readable_employee_scope_clause,
+)
 from app.authz.principal import Principal
 from app.domains.capacity import calendar
 from app.domains.capacity.common import (
@@ -473,9 +477,10 @@ def list_unavailability(
     to_date: date,
 ) -> UnavailabilityList:
     require_enabled(principal, session)
+    vis_open = is_visibility_open_for(session, principal)
     subject = session.exec(
         select(Employee).where(
-            employee_scope_clause(principal),
+            readable_employee_scope_clause(principal, visibility_open=vis_open),
             Employee.id == employee_id,
         )
     ).one_or_none()

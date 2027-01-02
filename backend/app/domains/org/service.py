@@ -10,7 +10,12 @@ from sqlalchemy.sql.selectable import Subquery
 from sqlmodel import Session, col, select
 from sqlmodel.sql.expression import Select
 
-from app.authz.policies import OrgAdminRequired, employee_scope_clause
+from app.authz.policies import (
+    OrgAdminRequired,
+    employee_scope_clause,
+    is_visibility_open_for,
+    readable_employee_scope_clause,
+)
 from app.authz.principal import Principal
 from app.domains.audit.service import record_audit
 from app.domains.change_request.models import (
@@ -66,12 +71,13 @@ class OrgChartForbidden(HTTPException):
 def read_org_chart(session: Session, principal: Principal) -> OrgChartPublic:
     if not principal.is_org_admin and not principal.managed_department_ids:
         raise OrgChartForbidden()
+    vis_open = is_visibility_open_for(session, principal)
     departments = session.exec(
         select(Department)
         .where(
             Department.org_id == principal.org_id,
             True
-            if principal.is_org_admin
+            if principal.is_org_admin or vis_open
             else col(Department.id).in_(principal.managed_department_ids),
         )
         .order_by(Department.name, col(Department.id))
@@ -88,13 +94,13 @@ def read_org_chart(session: Session, principal: Principal) -> OrgChartPublic:
                 break
             seen.add(ancestor)
             ancestor = nodes[ancestor].parent_department_id
-    managers_query = _reporting_managers(principal)
+    managers_query = _reporting_managers(principal, visibility_open=vis_open)
     # shortcut: return all people at once; paginate by department above 2,000 people.
     rows = session.exec(
         Select[tuple[Employee, UUID | None]](Employee, managers_query.c.id)
         .outerjoin(managers_query, col(Employee.id) == managers_query.c.employee_id)
         .where(
-            employee_scope_clause(principal),
+            readable_employee_scope_clause(principal, visibility_open=vis_open),
             Employee.employment_status == EmploymentStatus.ACTIVE,
         )
         .order_by(Employee.display_name, col(Employee.id))
@@ -134,7 +140,10 @@ def read_org_chart(session: Session, principal: Principal) -> OrgChartPublic:
             RoleGrant.org_id == principal.org_id,
             RoleGrant.role == Role.DEPT_MANAGER,
             col(RoleGrant.department_id).in_(nodes),
-            or_(col(Employee.id).is_(None), employee_scope_clause(principal)),
+            or_(
+                col(Employee.id).is_(None),
+                readable_employee_scope_clause(principal, visibility_open=vis_open),
+            ),
         )
         .order_by(User.username, col(User.id))
     ).all()
@@ -149,7 +158,9 @@ def read_org_chart(session: Session, principal: Principal) -> OrgChartPublic:
     return OrgChartPublic(departments=list(nodes.values()), people=people)
 
 
-def _reporting_managers(principal: Principal) -> Subquery:
+def _reporting_managers(
+    principal: Principal, *, visibility_open: bool = False
+) -> Subquery:
     return (
         select(
             ReportingLine.employee_id,
@@ -166,7 +177,11 @@ def _reporting_managers(principal: Principal) -> Subquery:
             col(ReportingLine.valid_to).is_(None),
             col(ReportingLine.employee_id).in_(
                 select(Employee.id)
-                .where(employee_scope_clause(principal))
+                .where(
+                    readable_employee_scope_clause(
+                        principal, visibility_open=visibility_open
+                    )
+                )
                 .correlate(None)
             ),
         )
@@ -328,9 +343,11 @@ class EmployeeDepartmentScoped(HTTPException):
 def visible_employee_or_scoped(
     session: Session, principal: Principal, employee_id: UUID
 ) -> Employee:
+    vis_open = is_visibility_open_for(session, principal)
     employee = session.exec(
         select(Employee).where(
-            employee_scope_clause(principal), Employee.id == employee_id
+            readable_employee_scope_clause(principal, visibility_open=vis_open),
+            Employee.id == employee_id,
         )
     ).first()
     if employee is not None:
@@ -346,7 +363,9 @@ def visible_employee_or_scoped(
 def employee_summary(
     session: Session, employee: Employee, principal: Principal
 ) -> EmployeeSummary:
-    managers = _reporting_managers(principal)
+    managers = _reporting_managers(
+        principal, visibility_open=is_visibility_open_for(session, principal)
+    )
     row = session.exec(
         Select[
             tuple[
@@ -454,7 +473,8 @@ def list_employees(
     employment_status: EmploymentStatus | None = None,
     review_status: ProgressReviewStatus | None = None,
 ) -> EmployeesPublic:
-    filters = [employee_scope_clause(principal)]
+    vis_open = is_visibility_open_for(session, principal)
+    filters = [readable_employee_scope_clause(principal, visibility_open=vis_open)]
     if review_status is not None:
         filters.append(coverage_status_clause(principal.org_id, review_status))
     if employment_status is not None:
@@ -483,7 +503,7 @@ def list_employees(
         )
         .subquery(),
     )
-    managers = _reporting_managers(principal)
+    managers = _reporting_managers(principal, visibility_open=vis_open)
     rows = session.exec(
         Select[
             tuple[

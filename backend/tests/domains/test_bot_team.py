@@ -513,3 +513,200 @@ def test_people_search_invalid_returns_tool_error(demo: tuple, db: Session) -> N
         {"capability_key": "synthetic-missing-capability"},
     ) == {"error": "能力不在当前启用的词典中"}
     assert cards == []
+
+
+@pytest.mark.parametrize("visibility_mode", ["open", "department_scoped"])
+def test_open_visibility_bot_tools_and_web_consistency_nere4015(
+    demo: tuple,
+    db: Session,
+    client: TestClient,
+    visibility_mode: str,
+) -> None:
+    """NERE-4015 C4/C7 + multi-entry consistency across Web API and Bot tools."""
+    from app.domains.bot import team_workload
+    from app.domains.capability.search import export_published_claims
+    from app.domains.capability.stats import read_stats
+    from app.domains.capacity.models import CapacitySetting, VisibilityMode
+
+    url, employees, auth = demo
+    org_id = employees["E01"].org_id
+    p = actor(db, org_id, "manager.platform@demo.example.com")
+    other = employees["E05"]
+    assert other.department_id not in p.managed_department_ids
+
+    # Add an INACTIVE employee in other department to verify C7 exclusion across bot tools
+    inactive = Employee(
+        org_id=org_id,
+        department_id=other.department_id,
+        display_name="合成离职助手测试员",
+        employment_status=EmploymentStatus.INACTIVE,
+    )
+    db.add(inactive)
+    setting = db.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == org_id)
+    ).one_or_none()
+    if setting is None:
+        setting = CapacitySetting(
+            org_id=org_id,
+            enabled=True,
+            visibility_mode=VisibilityMode(visibility_mode),
+            updated_by_user_id=p.user_id,
+        )
+    else:
+        setting.enabled = True
+        setting.visibility_mode = VisibilityMode(visibility_mode)
+    db.add(setting)
+    db.commit()
+
+    # Pick an existing published capability on cross-dept active employee for find_people
+    other_profile = client.get(
+        f"{url}/employees/{other.id}/profile", headers=auth["admin"]
+    ).json()
+    published_item = next(
+        (
+            item
+            for item in other_profile["items"]
+            if item["claim"] and item["status"] != "unknown"
+        ),
+        None,
+    )
+    if published_item is not None:
+        cap_key = published_item["capability"]["key"]
+    else:
+        cap_key = client.get(f"{url}/capabilities", headers=auth["admin"]).json()[
+            "data"
+        ][0]["key"]
+        direct_resp = client.post(
+            f"{url}/employees/{other.id}/profile/direct-edits",
+            headers=auth["admin"],
+            json={
+                "base_revision": other_profile["latest_published"]["revision"]
+                if other_profile["latest_published"]
+                else None,
+                "items": [
+                    {
+                        "op": "add",
+                        "capability_key": cap_key,
+                        "statement": "合成跨部门能力",
+                    }
+                ],
+            },
+        )
+        assert direct_resp.status_code in (200, 201), direct_resp.text
+
+    session = store.create_session(db, p, "web")
+    is_open = visibility_mode == "open"
+
+    # 1. Multi-entry consistency: list_employees == list_workloads == list_team_members
+    web_emps = {
+        r["id"]
+        for r in client.get(
+            f"{url}/employees", params={"limit": 100}, headers=auth["manager"]
+        ).json()["data"]
+    }
+    web_workloads = {
+        r["employee_id"]
+        for r in client.get(
+            f"{url}/capacity/workloads", headers=auth["manager"]
+        ).json()["data"]
+    }
+    bot_members_res = tools.call(
+        db, p, session, [], "list_team_members", {"limit": 100}
+    )
+    assert isinstance(bot_members_res, dict) and "data" in bot_members_res
+    bot_members = {r["employee_id"] for r in bot_members_res["data"]}
+    assert web_emps == web_workloads == bot_members
+    assert (str(other.id) in bot_members) is is_open
+    assert str(inactive.id) not in bot_members
+
+    # 2. find_people (Web vs Bot) including cross-dept department_id filter
+    web_search = client.get(
+        f"{url}/people-search",
+        params={"capability_key": cap_key, "department_id": str(other.department_id)},
+        headers=auth["manager"],
+    )
+    bot_search = tools.call(
+        db,
+        p,
+        session,
+        [],
+        "find_people",
+        {"capability_key": cap_key, "department_id": str(other.department_id)},
+    )
+    if is_open:
+        assert web_search.status_code == 200
+        assert isinstance(bot_search, dict) and "data" in bot_search
+        web_search_ids = {r["employee_id"] for r in web_search.json()["data"]}
+        bot_search_ids = {r["employee_id"] for r in bot_search["data"]}
+        assert web_search_ids == bot_search_ids
+        assert str(other.id) in bot_search_ids
+        assert str(inactive.id) not in bot_search_ids
+    else:
+        assert web_search.status_code == 403
+        assert isinstance(bot_search, dict) and "error" in bot_search
+
+    # 3. get_member_profile & get_named_workload
+    prof_res = tools.call(
+        db, p, session, [], "get_member_profile", {"employee_id": str(other.id)}
+    )
+    wl_res = team_workload.read(
+        db,
+        p,
+        team_workload.NamedWorkloadQuery(
+            name=other.display_name, department_id=other.department_id
+        ),
+        None,
+    )
+    if is_open:
+        assert isinstance(prof_res, dict) and prof_res.get("employee_id") == str(
+            other.id
+        )
+        assert isinstance(wl_res, dict) and wl_res.get("employee_name") == (
+            other.display_name
+        )
+    else:
+        assert isinstance(prof_res, dict) and "error" in prof_res
+        assert isinstance(wl_res, dict) and "error" in wl_res
+
+    # Inactive employee always rejected by bot tools
+    assert "error" in tools.call(
+        db, p, session, [], "get_member_profile", {"employee_id": str(inactive.id)}
+    )
+    assert "error" in team_workload.read(
+        db, p, team_workload.NamedWorkloadQuery(name=inactive.display_name), None
+    )
+
+    # 4. prepare_profile_edit MUST stay strictly blocked for cross-dept even in open mode
+    cards: list[s.Message] = []
+    edit_res = tools.call(
+        db,
+        p,
+        session,
+        cards,
+        "prepare_profile_edit",
+        {
+            "employee_id": str(other.id),
+            "base_revision": None,
+            "items": [
+                {
+                    "op": "add",
+                    "capability_key": cap_key,
+                    "statement": "越权修改",
+                }
+            ],
+        },
+    )
+    assert isinstance(edit_res, dict) and "error" in edit_res
+    assert cards == []
+
+    # 5. export_published_claims and read_stats remain strictly managed-department scoped
+    exported = export_published_claims(db, p)
+    assert other.employee_code not in {row.employee_code for row in exported}
+    stats = read_stats(db, p)
+    cap_stat = next(s for s in stats.data if s.capability_key == cap_key)
+    managed_count = sum(
+        1
+        for row in exported
+        if row.capability_key == cap_key and row.in_current_dictionary
+    )
+    assert cap_stat.employee_count == managed_count

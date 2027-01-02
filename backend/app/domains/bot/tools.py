@@ -9,8 +9,10 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, JsonValue, ValidationError
+from sqlalchemy import and_
 from sqlmodel import Session, col, func, select
 
+from app.authz.policies import readable_employee_scope_clause
 from app.authz.principal import Principal
 from app.domains.bot import (
     attachments,
@@ -31,7 +33,12 @@ from app.domains.capacity.schemas import (
     LeaveInput,
     TeamWorkloadInput,
 )
-from app.domains.capacity.settings import read_settings as read_capacity_settings
+from app.domains.capacity.settings import (
+    is_org_visibility_open,
+)
+from app.domains.capacity.settings import (
+    read_settings as read_capacity_settings,
+)
 from app.domains.change_request import employee
 from app.domains.change_request.models import RequestStatus
 from app.domains.change_request.schemas import (
@@ -202,12 +209,25 @@ class TeamMemberNotFound(HTTPException):
         super().__init__(404, "找不到该员工")
 
 
-def team_member(db: Session, p: Principal, employee_id: UUID) -> Employee:
+def team_member(
+    db: Session,
+    p: Principal,
+    employee_id: UUID,
+    *,
+    visibility_open: bool = False,
+) -> Employee:
+    scope = (
+        readable_employee_scope_clause(p, visibility_open=True)
+        if visibility_open
+        else and_(
+            col(Employee.org_id) == p.org_id,
+            col(Employee.department_id).in_(p.managed_department_ids),
+        )
+    )
     subject = db.exec(
         select(Employee).where(
-            Employee.org_id == p.org_id,
+            scope,
             Employee.id == employee_id,
-            col(Employee.department_id).in_(p.managed_department_ids),
             Employee.employment_status == EmploymentStatus.ACTIVE,
         )
     ).first()
@@ -239,17 +259,25 @@ def team_call(
         for row in result["data"]:
             row["profile_url"] = f"/employees/{row['employee_id']}"
         return result
+    vis_open = is_org_visibility_open(db, p.org_id)
     if isinstance(body, TeamListInput):
+        scope = (
+            readable_employee_scope_clause(p, visibility_open=True)
+            if vis_open
+            else and_(
+                col(Employee.org_id) == p.org_id,
+                col(Employee.department_id).in_(p.managed_department_ids),
+            )
+        )
         query = (
             select(Employee, Department)
-            .join(
+            .outerjoin(
                 Department,
                 (col(Department.org_id) == Employee.org_id)
                 & (col(Department.id) == Employee.department_id),
             )
             .where(
-                Employee.org_id == p.org_id,
-                col(Employee.department_id).in_(p.managed_department_ids),
+                scope,
                 Employee.employment_status == EmploymentStatus.ACTIVE,
             )
         )
@@ -276,7 +304,7 @@ def team_call(
                 {
                     "employee_id": str(e.id),
                     "name": e.display_name,
-                    "department": d.name,
+                    "department": d.name if d else None,
                     "title": e.title,
                 }
                 for e, d in rows
@@ -289,7 +317,12 @@ def team_call(
             "next_offset": next_offset if has_more else None,
         }
     assert isinstance(body, (MemberInput, ProfileEditInput))
-    subject = team_member(db, p, body.employee_id)
+    subject = team_member(
+        db,
+        p,
+        body.employee_id,
+        visibility_open=vis_open and isinstance(body, MemberInput),
+    )
     if on_read:
         on_read({str(subject.id)})
     if isinstance(body, ProfileEditInput):

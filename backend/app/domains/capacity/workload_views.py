@@ -9,7 +9,7 @@ from pydantic import JsonValue
 from sqlmodel import Session, col, func, select
 
 from app.authz.deps import get_org_principal
-from app.authz.policies import employee_scope_clause
+from app.authz.policies import readable_employee_scope_clause
 from app.authz.principal import Principal
 from app.domains.base import utc_now
 from app.domains.capability import models as capm
@@ -600,6 +600,11 @@ def list_workloads(
     require_enabled(principal, session)
     if not principal.is_org_admin and not principal.managed_department_ids:
         raise CapacityForbidden()
+    sr = session.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == principal.org_id)
+    ).one_or_none()
+    vis = VisibilityMode(sr.visibility_mode) if sr else VisibilityMode.DEPARTMENT_SCOPED
+    vis_open = vis == VisibilityMode.OPEN
     query = (
         select(Employee)
         .outerjoin(
@@ -608,13 +613,14 @@ def list_workloads(
             & (col(Department.id) == Employee.department_id),
         )
         .where(
-            employee_scope_clause(principal),
+            readable_employee_scope_clause(principal, visibility_open=vis_open),
             Employee.employment_status == EmploymentStatus.ACTIVE,
         )
     )
     if department_id is not None:
         if (
             not principal.is_org_admin
+            and not vis_open
             and department_id not in principal.managed_department_ids
         ):
             raise CapacityNotFound()
@@ -632,42 +638,38 @@ def list_workloads(
     )
     data = views(principal, session, rows, from_week, weeks, include_segments=True)
     redacted: list[RedactedDepartmentSummary] = []
-    if not principal.is_org_admin and department_id is None and employee_name is None:
-        sr = session.exec(
-            select(CapacitySetting).where(CapacitySetting.org_id == principal.org_id)
-        ).one_or_none()
-        vis = (
-            VisibilityMode(sr.visibility_mode)
-            if sr
-            else VisibilityMode.DEPARTMENT_SCOPED
-        )
-        if vis == VisibilityMode.DEPARTMENT_SCOPED:
-            vis_ids = {e.id for e in rows}
-            hidden = [
-                e
-                for e in session.exec(
-                    select(Employee).where(
-                        Employee.org_id == principal.org_id,
-                        Employee.employment_status == EmploymentStatus.ACTIVE,
-                        col(Employee.department_id).is_not(None),
-                    )
+    if (
+        not principal.is_org_admin
+        and department_id is None
+        and employee_name is None
+        and vis == VisibilityMode.DEPARTMENT_SCOPED
+    ):
+        vis_ids = {e.id for e in rows}
+        hidden = [
+            e
+            for e in session.exec(
+                select(Employee).where(
+                    Employee.org_id == principal.org_id,
+                    Employee.employment_status == EmploymentStatus.ACTIVE,
+                    col(Employee.department_id).is_not(None),
+                )
+            ).all()
+            if e.id not in vis_ids
+            and e.department_id not in principal.managed_department_ids
+        ]
+        if hidden:
+            depts = list(
+                session.exec(
+                    select(Department).where(Department.org_id == principal.org_id)
                 ).all()
-                if e.id not in vis_ids
-                and e.department_id not in principal.managed_department_ids
-            ]
-            if hidden:
-                depts = list(
-                    session.exec(
-                        select(Department).where(Department.org_id == principal.org_id)
-                    ).all()
-                )
-                redacted = build_redacted_department_summaries(
-                    session,
-                    principal.org_id,
-                    hidden,
-                    department_hierarchy(depts),
-                    from_week=from_week,
-                )
+            )
+            redacted = build_redacted_department_summaries(
+                session,
+                principal.org_id,
+                hidden,
+                department_hierarchy(depts),
+                from_week=from_week,
+            )
     return WorkloadList(
         data=data, count=len(data), redacted_department_summaries=redacted
     )

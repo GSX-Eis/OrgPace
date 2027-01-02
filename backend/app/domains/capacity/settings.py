@@ -1,7 +1,10 @@
+from uuid import UUID
+
 from pydantic import JsonValue
 from sqlmodel import Session, select
 
 from app.authz.deps import OrgAdminRequired
+from app.authz.policies import register_org_visibility_open_checker
 from app.authz.principal import Principal
 from app.domains.audit.rollback import register_policy_restorer
 from app.domains.base import utc_now
@@ -21,9 +24,19 @@ from app.domains.capacity.common import (
     require_enabled as require_enabled,
 )
 from app.domains.capacity.forecast import refresh_org_forecasts
-from app.domains.capacity.models import CapacitySetting
+from app.domains.capacity.models import CapacitySetting, VisibilityMode
 from app.domains.capacity.schemas import CapacitySettingsInput, Via
 from app.domains.org.service import lock_org
+
+
+def is_org_visibility_open(session: Session, org_id: UUID) -> bool:
+    mode = session.exec(
+        select(CapacitySetting.visibility_mode).where(CapacitySetting.org_id == org_id)
+    ).one_or_none()
+    return mode == VisibilityMode.OPEN
+
+
+register_org_visibility_open_checker(is_org_visibility_open)
 
 
 def read_settings(principal: Principal, session: Session) -> CapacitySettingsInput:

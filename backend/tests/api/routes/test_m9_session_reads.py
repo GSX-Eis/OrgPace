@@ -463,3 +463,64 @@ def test_persisted_legacy_project_draft_card_coerces_on_history_load(
     assert en_msgs[0]["type"] == "text"
     assert "Schedule Overview" in en_msgs[0]["text"]
     assert en_msgs[1] == {"type": "text", "text": "正常保留消息"}
+
+
+def test_open_to_department_scoped_tightens_bot_session_state_nere4015(
+    coordination: tuple,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NERE-4015 C9: open mode keeps cross-dept bot session; switching back clears state & hides reply."""
+    from app.domains.capacity.models import VisibilityMode
+
+    people, _, demand = coordination
+    p = principal(db, demand.org_id, people["E05"].id)
+    other = people["E10"]
+    assert other.department_id not in p.managed_department_ids
+
+    setting = db.exec(
+        select(CapacitySetting).where(CapacitySetting.org_id == p.org_id)
+    ).one()
+    setting.visibility_mode = VisibilityMode.OPEN
+    db.add(setting)
+    db.commit()
+
+    row = store.create_session(db, p, channel="web")
+
+    def model(_config: object, **kwargs: object) -> TurnResult:
+        res = kwargs["on_tool_call"](
+            "get_member_profile", {"employee_id": str(other.id)}
+        )
+        assert "error" not in res
+        return TurnResult(
+            text="跨部门员工画像摘要",
+            stop_reason="stop",
+            model_calls=1,
+            tool_calls=1,
+            session_state={"messages": ["跨部门上下文"]},
+        )
+
+    monkeypatch.setattr(core.pi_client, "run_turn", model)
+    core.turn(db, p, row.id, "查看跨部门员工画像")
+
+    # Still in open mode: scope did NOT shrink, session state and message remain intact.
+    open_scope = store.session_scope(db, p)
+    saved = store.load_state(db, row, scoped=True)
+    assert saved is not None
+    assert store.scope_shrank(saved["scope"], open_scope) is False
+    assert store.state_for_turn(db, p, row) == {"messages": ["跨部门上下文"]}
+    assert "跨部门员工画像摘要" in str(store.list_messages(db, p, row.id))
+
+    # Admin switches visibility_mode from open -> department_scoped
+    setting.visibility_mode = VisibilityMode.DEPARTMENT_SCOPED
+    db.add(setting)
+    db.commit()
+
+    scoped = store.session_scope(db, p)
+    assert store.scope_shrank(saved["scope"], scoped) is True
+    assert store.state_for_turn(db, p, row) is None
+    db.refresh(row)
+    assert row.state_ciphertext is None
+    history = str(store.list_messages(db, p, row.id))
+    assert "跨部门员工画像摘要" not in history
+    assert store.HIDDEN_REPLY in history

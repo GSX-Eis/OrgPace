@@ -1,7 +1,10 @@
 from fastapi import HTTPException
 from sqlmodel import Session, col, select
 
-from app.authz.policies import can_view_org_aggregates, employee_scope_clause
+from app.authz.policies import (
+    can_view_org_aggregates,
+    readable_employee_scope_clause,
+)
 from app.authz.principal import Principal
 from app.domains.capability.models import CapabilityDefinition
 from app.domains.capability.schemas import CapabilityStats, CapabilityStatsPublic
@@ -58,7 +61,7 @@ def read_stats(session: Session, principal: Principal) -> CapabilityStatsPublic:
 
 
 def latest_profiles(
-    session: Session, principal: Principal
+    session: Session, principal: Principal, *, visibility_open: bool = False
 ) -> list[tuple[Employee, ProfileVersion]]:
     return list(
         session.exec(
@@ -70,7 +73,9 @@ def latest_profiles(
             )
             .where(
                 ProfileVersion.org_id == principal.org_id,
-                employee_scope_clause(principal),
+                readable_employee_scope_clause(
+                    principal, visibility_open=visibility_open
+                ),
                 Employee.employment_status == EmploymentStatus.ACTIVE,
             )
             .distinct(col(ProfileVersion.subject_employee_id))

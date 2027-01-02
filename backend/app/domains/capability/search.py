@@ -15,6 +15,7 @@ from sqlmodel import Session, col, select
 from app.authz.policies import (
     can_manage_department,
     can_view_org_aggregates,
+    is_visibility_open_for,
 )
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
@@ -132,9 +133,11 @@ def find_people(
     ranks = {level: i for i, level in enumerate(labels)}
     if args.minimum_level is not None and args.minimum_level not in ranks:
         raise PeopleSearchInvalid("最低等级不在当前能力的等级描述中")
+    vis_open = is_visibility_open_for(session, principal)
     if (
         args.department_id
         and principal.actor_type != ActorKind.SYSTEM_WORKER
+        and not vis_open
         and not can_manage_department(principal, args.department_id)
     ):
         raise CapabilityStatsForbidden()
@@ -175,7 +178,9 @@ def find_people(
     )
     # shortcut: scan latest snapshots for a few thousand employees; index claims at larger scale.
     candidates: list[_ClaimCandidate] = []
-    for employee, version in latest_profiles(session, principal):
+    for employee, version in latest_profiles(
+        session, principal, visibility_open=vis_open
+    ):
         if department_ids is not None and employee.department_id not in department_ids:
             continue
         if configured is not None and employee.department_id not in configured:

@@ -6,6 +6,7 @@ import { Search } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
+  CollabService,
   type EmployeeSummary,
   EmployeesService,
   OrgsService,
@@ -177,10 +178,18 @@ function EmployeesList({ orgId }: { orgId: string }) {
         })
       ).data,
   })
+  const collabSettings = useQuery({
+    queryKey: ["collab", orgId, "settings"],
+    queryFn: async () =>
+      (await CollabService.getCollabSettings({ path: { org_id: orgId } })).data,
+  })
+  const isVisibilityOpen = collabSettings.data?.visibility_mode === "open"
   const options =
     departments.data?.data.filter(
       (item) =>
-        roles.includes("org_admin") || managedDepartmentIds.includes(item.id),
+        isVisibilityOpen ||
+        roles.includes("org_admin") ||
+        managedDepartmentIds.includes(item.id),
     ) ?? []
   function changeDepartment(value: string) {
     setDepartment(value)

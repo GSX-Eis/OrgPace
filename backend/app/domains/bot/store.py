@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from sqlalchemy import false, func, update
 from sqlmodel import Session, col, select
 
-from app.authz.policies import employee_scope_clause
+from app.authz.policies import readable_employee_scope_clause
 from app.authz.principal import Principal
 from app.core.secrets import SecretUnavailable
 from app.domains.bot.models import BotMessage, BotSession
@@ -53,7 +53,7 @@ from app.domains.chat_runtime.store import (
 from app.domains.chat_runtime.store import (
     setup_in_progress as setup_in_progress,
 )
-from app.domains.collab.policy import VisibilityPolicy
+from app.domains.collab.policy import VisibilityMode, VisibilityPolicy
 from app.domains.collab.settings import read_collab_settings
 from app.domains.org.models import Employee, EmploymentStatus
 from app.domains.org.service import visible_employee
@@ -709,6 +709,7 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
         .where(Employee.org_id == principal.org_id)
         .order_by(col(Employee.id))
     ).all()
+    vis_open = collab.visibility_mode == VisibilityMode.OPEN
     return {
         "is_org_admin": principal.is_org_admin,
         "managed_department_ids": departments,
@@ -719,7 +720,9 @@ def session_scope(db: Session, principal: Principal) -> dict[str, JsonValue]:
             str(id)
             for id in db.exec(
                 select(Employee.id)
-                .where(employee_scope_clause(principal))
+                .where(
+                    readable_employee_scope_clause(principal, visibility_open=vis_open)
+                )
                 .order_by(col(Employee.id))
             ).all()
         ],

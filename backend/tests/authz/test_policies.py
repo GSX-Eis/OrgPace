@@ -6,11 +6,17 @@ import pytest
 
 from app.authz.policies import (
     can_manage_department,
+    can_read_employee,
+    can_view_employee,
     can_view_org_aggregates,
+    employee_scope_clause,
     manages_department,
+    readable_employee_scope_clause,
 )
 from app.authz.principal import Principal
 from app.domains.audit.models import ActorKind
+from app.domains.org.models import Employee, EmploymentStatus
+from app.models import User as _User  # noqa: F401 — register user table for FK metadata
 
 pytestmark = pytest.mark.unit
 
@@ -114,3 +120,98 @@ def test_can_view_org_aggregates_matrix(
     expected: bool,
 ) -> None:
     assert can_view_org_aggregates(principal) is expected
+
+
+OTHER_ORG_ID = uuid4()
+
+
+@pytest.mark.parametrize(
+    ("role_name", "is_admin", "managed", "actor_type"),
+    [
+        ("org_admin", True, frozenset(), ActorKind.USER),
+        ("dept_manager", False, frozenset({GRANTED_DEPT, SUB_DEPT}), ActorKind.USER),
+        ("employee", False, frozenset(), ActorKind.USER),
+        ("system_worker", False, frozenset(), ActorKind.SYSTEM_WORKER),
+    ],
+)
+@pytest.mark.parametrize("visibility_open", [False, True])
+@pytest.mark.parametrize(
+    ("target_case", "org_id", "dept_id", "status", "is_self"),
+    [
+        ("active_self", ORG_ID, GRANTED_DEPT, EmploymentStatus.ACTIVE, True),
+        ("active_own_dept", ORG_ID, GRANTED_DEPT, EmploymentStatus.ACTIVE, False),
+        ("active_other_dept", ORG_ID, UNMANAGED_DEPT, EmploymentStatus.ACTIVE, False),
+        ("inactive_own_dept", ORG_ID, GRANTED_DEPT, EmploymentStatus.INACTIVE, False),
+        (
+            "inactive_other_dept",
+            ORG_ID,
+            UNMANAGED_DEPT,
+            EmploymentStatus.INACTIVE,
+            False,
+        ),
+        (
+            "cross_tenant_active",
+            OTHER_ORG_ID,
+            UNMANAGED_DEPT,
+            EmploymentStatus.ACTIVE,
+            False,
+        ),
+    ],
+)
+def test_can_read_employee_open_visibility_matrix_nere4015(
+    role_name: str,
+    is_admin: bool,
+    managed: frozenset[UUID],
+    actor_type: ActorKind,
+    visibility_open: bool,
+    target_case: str,  # noqa: ARG001
+    org_id: UUID,
+    dept_id: UUID,
+    status: EmploymentStatus,
+    is_self: bool,
+) -> None:
+    emp_id = uuid4()
+    if actor_type == ActorKind.SYSTEM_WORKER:
+        principal = Principal.system_worker(ORG_ID)
+    else:
+        principal = Principal(
+            actor_type=ActorKind.USER,
+            org_id=ORG_ID,
+            user_id=uuid4(),
+            employee_id=emp_id if is_self else uuid4(),
+            is_org_admin=is_admin,
+            managed_department_ids=managed,
+        )
+    subject = Employee(
+        id=emp_id,
+        org_id=org_id,
+        department_id=dept_id,
+        display_name="Synthetic",
+        employment_status=status,
+    )
+    default_expected = can_view_employee(principal, subject)
+    if (
+        visibility_open
+        and role_name == "dept_manager"
+        and org_id == ORG_ID
+        and status == EmploymentStatus.ACTIVE
+    ):
+        expected = True
+    else:
+        expected = default_expected
+    assert can_read_employee(principal, subject, visibility_open=visibility_open) is (
+        expected
+    )
+    # Default can_view_employee and employee_scope_clause must never be relaxed.
+    if role_name == "dept_manager" and org_id == ORG_ID and dept_id == UNMANAGED_DEPT:
+        assert can_view_employee(principal, subject) is False
+    open_sql = str(
+        readable_employee_scope_clause(principal, visibility_open=visibility_open)
+    )
+    base_sql = str(employee_scope_clause(principal))
+    if visibility_open and role_name == "dept_manager":
+        assert "department_id" not in open_sql
+        assert "employment_status" in open_sql
+        assert "org_id" in open_sql
+    else:
+        assert open_sql == base_sql
